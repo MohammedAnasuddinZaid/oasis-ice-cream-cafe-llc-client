@@ -8,7 +8,7 @@ import secrets
 from dataclasses import dataclass
 from datetime import timedelta
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -127,6 +127,11 @@ def prepare_checkout(
     address: dict,
     payment_method: str = "",
 ) -> Checkout:
+    if not setting.accepting_orders:
+        raise OrderError(
+            (setting.pause_message or "").strip()
+            or "We're not accepting new orders right now. Please try again later."
+        )
     quote = build_quote(db, cart=cart, setting=setting, method=method, address=address)
     for old in db.scalars(
         select(Checkout).where(Checkout.cart_id == cart.id, Checkout.status == "PENDING")
@@ -206,6 +211,11 @@ def confirm_order(
     setting = db.scalar(
         select(BusinessSetting).where(BusinessSetting.business_id == customer.business_id)
     )
+    if setting is not None and not setting.accepting_orders:
+        raise OrderError(
+            (setting.pause_message or "").strip()
+            or "We're not accepting new orders right now. Please try again later."
+        )
     cart = db.get(Cart, checkout.cart_id)
     if setting is None or cart is None or cart.status != "ACTIVE":
         raise OrderError("Your cart is no longer active; please start a new order")
@@ -336,6 +346,85 @@ def update_order_status(db: Session, order: Order, new_status: str, actor_id: st
     db.commit()
     db.refresh(order)
     return order
+
+
+def order_items(db: Session, order_id: str) -> list[OrderItem]:
+    return list(
+        db.scalars(
+            select(OrderItem)
+            .where(OrderItem.order_id == order_id)
+            .order_by(OrderItem.product_name)
+        ).all()
+    )
+
+
+def order_for_confirmation_token(
+    db: Session, customer: Customer, token: str
+) -> Order | None:
+    token = (token or "").strip().lower()
+    if not token:
+        return None
+    checkout = db.scalar(
+        select(Checkout).where(
+            Checkout.customer_id == customer.id,
+            Checkout.confirmation_token == token,
+        )
+    )
+    if checkout is None:
+        return None
+    return db.scalar(select(Order).where(Order.checkout_id == checkout.id))
+
+
+def cancel_order_by_customer(db: Session, order: Order, customer: Customer) -> Order:
+    if order.customer_id != customer.id:
+        raise Forbidden("You can only cancel your own orders")
+    if order.status not in {"CONFIRMED", "ACCEPTED_BY_STORE"}:
+        raise OrderError(
+            "This order is already being prepared, so it cannot be cancelled in chat. "
+            "Please contact the shop for help."
+        )
+    previous = order.status
+    order.status = "CANCELLED"
+    db.add(
+        AuditLog(
+            business_id=order.business_id,
+            actor_type="customer",
+            actor_id=customer.id,
+            action="order_cancelled_by_customer",
+            target_type="order",
+            target_id=order.id,
+            details={"from": previous, "order_number": order.order_number},
+        )
+    )
+    db.commit()
+    db.refresh(order)
+    return order
+
+
+def popular_products(
+    db: Session, business_id: str, *, limit: int = 3
+) -> list[dict[str, int | str]]:
+    """Rank products by real ordered quantity, excluding cancelled orders."""
+    rows = db.execute(
+        select(
+            OrderItem.product_id,
+            OrderItem.product_name,
+            func.sum(OrderItem.quantity).label("ordered_quantity"),
+        )
+        .join(Order, Order.id == OrderItem.order_id)
+        .where(Order.business_id == business_id, Order.status != "CANCELLED")
+        .group_by(OrderItem.product_id, OrderItem.product_name)
+        .order_by(func.sum(OrderItem.quantity).desc())
+        .limit(max(1, min(limit, 10)))
+    ).all()
+    return [
+        {
+            "product_id": str(row.product_id),
+            "product_name": str(row.product_name),
+            "ordered_quantity": int(row.ordered_quantity or 0),
+        }
+        for row in rows
+    ]
 
 
 def quote_text(db: Session, checkout: Checkout) -> str:

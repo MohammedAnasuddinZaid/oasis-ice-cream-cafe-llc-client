@@ -7,6 +7,7 @@ It is invalidated on admin mutations and can be refreshed explicitly.
 from __future__ import annotations
 
 import threading
+import time
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -34,13 +35,24 @@ class ShopSnapshot:
     faq_index: list[dict[str, Any]] = field(default_factory=list)
     knowledge_index: list[dict[str, Any]] = field(default_factory=list)
     buzzword_index: list[dict[str, Any]] = field(default_factory=list)
+    built_at: float = 0.0
 
 
 class ShopKnowledgeCache:
-    def __init__(self) -> None:
+    """Process-local cache with a database-backed version for multi-worker safety.
+
+    The business row carries ``knowledge_version``. Every admin mutation increments it
+    in the same transaction, so a worker cannot keep serving stale knowledge even when
+    another process handled the edit. The TTL is a final safety net for direct DB edits
+    made outside the admin API (for example during an incident).
+    """
+
+    def __init__(self, *, ttl_seconds: float = 300.0, max_snapshots: int = 64) -> None:
         self._lock = threading.RLock()
         self._version = 0
         self._snapshots: dict[str, ShopSnapshot] = {}
+        self._ttl_seconds = ttl_seconds
+        self._max_snapshots = max_snapshots
 
     @property
     def version(self) -> int:
@@ -58,13 +70,21 @@ class ShopKnowledgeCache:
     def get(self, db: Session, business_id: str | None = None) -> ShopSnapshot:
         business = get_business(db, business_id)
         assert business is not None
+        db_version = int(getattr(business, "knowledge_version", 0) or 0)
+        now = time.monotonic()
         with self._lock:
             snap = self._snapshots.get(business.id)
-            if snap is not None:
+            if (
+                snap is not None
+                and snap.version == db_version
+                and (now - snap.built_at) < self._ttl_seconds
+            ):
                 return snap
-        snap = self._build(db, business.id, self.version)
+        snap = self._build(db, business.id, db_version)
+        snap.built_at = time.monotonic()
         with self._lock:
-            # keep latest built snapshot
+            if len(self._snapshots) >= self._max_snapshots and business.id not in self._snapshots:
+                self._snapshots.clear()
             self._snapshots[business.id] = snap
             return snap
 
@@ -99,6 +119,9 @@ class ShopKnowledgeCache:
                         "price_minor": v.price_minor,
                         "currency": setting.currency,
                         "active": bool(p.active and v.active),
+                        "image_url": p.image_url,
+                        "stock_quantity": v.stock_quantity,
+                        "track_stock": bool(v.track_stock),
                         "description": p.description or "",
                         "category": p.category or "",
                         "ingredients": p.ingredients or "",
@@ -216,6 +239,8 @@ class ShopKnowledgeCache:
             f"- Support: {setting.support_instructions or 'Not configured'}",
             f"- Privacy: {setting.privacy_notice or 'Not configured'}",
             f"- Announcements: {setting.announcements or 'None'}",
+            f"- Accepting new orders: {'yes' if setting.accepting_orders else 'no'}",
+            f"- Ordering pause message: {setting.pause_message or 'Not configured'}",
         ]
         settings_lines = [
             "Business settings:",

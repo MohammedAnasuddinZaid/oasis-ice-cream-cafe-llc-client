@@ -13,7 +13,11 @@ from rapidfuzz import fuzz
 
 from backend.app.ai.provider import AgentDecision
 from backend.app.ai.rag import normalize_text
-from backend.app.conversations.service import COLLECTING_ADDRESS, REGISTRATION
+from backend.app.conversations.service import (
+    AWAITING_ORDER_CONFIRMATION,
+    COLLECTING_ADDRESS,
+    REGISTRATION,
+)
 
 _NUMBER_WORDS = {
     "one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
@@ -90,37 +94,123 @@ def match_product(text: str, product_names: list[str]) -> str | None:
     return best[1] if best else None
 
 
+_SIZE_UNITS = r"(?:ml|millilit(?:re|er)s?|l|lit(?:re|er)s?|kg|kilograms?|g|grams?|gm)"
+
+
 def extract_quantity(text: str) -> int:
+    """Read the number of units a customer wants.
+
+    Size numbers (``500 ml``, ``1 litre``) are deliberately ignored: treating them
+    as quantities used to turn "one Belgian Chocolate 500 ml" into 500 tubs.
+    """
     norm = _normalize(text)
-    m = re.search(r"\b(\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten)\b", norm)
-    if not m:
-        return 1
-    raw = m.group(1)
-    return int(raw) if raw.isdigit() else _NUMBER_WORDS.get(raw, 1)
+    # Explicit quantity markers are the most reliable.
+    explicit_patterns = (
+        r"\bqty\s*[:=]?\s*(\d{1,2})\b",
+        r"\bquantity\s*(?:to|of|is|:|=)?\s*(\d{1,2})\b",
+        r"\b(\d{1,2})\s*(?:x|×)\b",
+        r"\bx\s*(\d{1,2})\b",
+        r"\b(\d{1,2})\s*(?:tubs?|packs?|scoops?|pieces?|units?|boxes?|cones?|cups?|bottles?|jars?)\b",
+        r"\b(\d{1,2})\s*more\b",
+    )
+    for pattern in explicit_patterns:
+        match = re.search(pattern, norm)
+        if match:
+            return max(1, min(20, int(match.group(1))))
+    # A leading number is a quantity unless it is a size ("2 litre", "500 ml").
+    match = re.match(rf"\s*(\d{{1,2}})\b(?!\s*{_SIZE_UNITS}\b)", norm)
+    if match:
+        return max(1, min(20, int(match.group(1))))
+    # Number words, but not when they describe a size ("one litre").
+    for word, value in _NUMBER_WORDS.items():
+        if word in {"a", "an"}:
+            continue
+        if re.search(rf"\b{word}\b(?!\s*{_SIZE_UNITS}\b)", norm):
+            return max(1, min(20, value))
+    return 1
 
 
 def extract_variant_hint(text: str) -> str | None:
+    raw = (text or "").lower()
+    # Keep decimals intact here; normalize_text turns "1.5" into "1 5".
+    match = re.search(
+        rf"(\d+(?:[.,]\d+)?)\s*({_SIZE_UNITS})\b",
+        raw,
+    )
+    if match:
+        amount = match.group(1).replace(",", ".")
+        unit = match.group(2)
+        if unit.startswith(("ml", "millilit")):
+            return f"{amount} ml"
+        if unit.startswith(("l", "lit")):
+            return f"{amount} litre"
+        if unit.startswith(("kg", "kilogram")):
+            return f"{amount} kg"
+        return f"{amount} {unit}"
     norm = _normalize(text)
-    for needle, hint in (
-        ("family", "family"),
-        ("1 5 litre", "family"),
-        ("1 litre", "1 litre"),
-        ("one litre", "1 litre"),
-        ("1l", "1 litre"),
-        ("litre", "litre"),
-        ("500", "500 ml"),
-        ("half", "500 ml"),
-        ("single", "single"),
-        ("scoop", "single"),
-        ("100 ml", "single"),
-    ):
-        if needle in norm:
-            return hint
+    if re.search(r"\b1\s+5\s+lit", norm):
+        return "1.5 litre"
+    if "family" in norm or "large pack" in norm:
+        return "family"
+    if "half" in norm and re.search(r"\b(half|1/2)\b", norm):
+        return "500 ml"
+    if "single" in norm or "scoop" in norm:
+        return "single"
+    if "small" in norm:
+        return "small"
+    if "medium" in norm:
+        return "medium"
+    if "large" in norm:
+        return "large"
     return None
 
 
 _quantity = extract_quantity
 _variant_hint = extract_variant_hint
+
+
+_CART_COMMAND_WORDS = {
+    "add",
+    "another",
+    "cart",
+    "change",
+    "delete",
+    "drop",
+    "extra",
+    "for",
+    "from",
+    "in",
+    "increase",
+    "item",
+    "less",
+    "make",
+    "minus",
+    "more",
+    "my",
+    "of",
+    "off",
+    "out",
+    "please",
+    "plus",
+    "qty",
+    "quantity",
+    "reduce",
+    "remove",
+    "set",
+    "take",
+    "the",
+    "to",
+    "update",
+}
+
+
+def _cart_ref(text: str) -> str:
+    words = [
+        word
+        for word in re.findall(r"[a-z0-9]+", _normalize(text))
+        if word not in _CART_COMMAND_WORDS
+    ]
+    return " ".join(words).strip()
 
 
 def _add_decision(text: str, product_names: list[str]) -> AgentDecision | None:
@@ -172,10 +262,39 @@ def rule_decide(
     if not norm:
         return AgentDecision(tool="help", arguments={}, confidence=0.5)
 
-    # explicit confirm token always wins
-    token_match = re.search(r"\bconfirm(?: order)?\s+([a-z0-9_-]{6,})", norm)
-    if token_match:
+    # explicit confirm token always wins, but "confirm address" is not an order token
+    token_match = re.search(r"\bconfirm(?: order)?\s+([a-z0-9_-]{6,})\b", norm)
+    if token_match and (
+        re.search(r"\d", token_match.group(1))
+        or token_match.group(1).startswith("fs-")
+        or len(token_match.group(1)) >= 8
+    ):
         return AgentDecision(tool="confirm_order", arguments={"token": token_match.group(1)}, confidence=0.99)
+
+    specific_product = match_product(text, names)
+    is_question = bool(re.search(r"\?|^(do you|can you|is there|what|when|where|how)\b", norm))
+    yes_like = bool(
+        re.search(r"^(yes|ya|yeah|yep|sure|ok|okay|please do|go ahead|do it|y)\b", norm)
+    )
+    no_like = bool(re.search(r"^(no|nope|not really|not now|wrong|incorrect)\b", norm))
+    how_like = bool(
+        re.search(r"^(how|how do (you|u|i)|how to|what next|what do i do)\b", norm)
+    ) or norm in {"how", "how?"}
+    address_pending = (
+        pending in {"awaiting_address", "awaiting_address_confirmation"}
+        or state == COLLECTING_ADDRESS
+    )
+
+    # Cancel a placed order. This must run before the generic "cancel" reset rule.
+    if re.search(r"\b(cancel|call off)\s+(?:my\s+|the\s+|this\s+)?order\b", norm) or (
+        re.search(r"\b(?:want|need|like)\s+to\s+cancel\b", norm) and "order" in norm
+    ):
+        order_match = re.search(r"fs-\d{8}-[a-z0-9]+", norm)
+        return AgentDecision(
+            tool="cancel_my_order",
+            arguments={"order_number": order_match.group(0) if order_match else None},
+            confidence=0.92,
+        )
 
     if re.search(r"\b(human|person|agent|staff|someone|representative)\b", norm):
         return AgentDecision(
@@ -193,14 +312,141 @@ def rule_decide(
             arguments={"order_number": match.group(0) if match else None},
             confidence=0.9,
         )
+    if re.search(r"\b(my orders|order history|past orders|previous orders|list (?:my )?orders)\b", norm):
+        return AgentDecision(tool="list_my_orders", arguments={}, confidence=0.9)
+    if re.search(r"\b(reorder|order (?:it )?again|repeat (?:my |the )?(?:last|previous) order)\b", norm) or (
+        not address_pending
+        and re.search(r"\b(same (?:order )?as last time|my usual order|usual order)\b", norm)
+    ):
+        replace = bool(re.search(r"\b(replace|clear|start fresh|empty)\b", norm))
+        return AgentDecision(
+            tool="reorder_last_order", arguments={"replace": replace}, confidence=0.9
+        )
+    if re.search(
+        r"\b(popular|bestsellers?|best sellers?|signature|recommend|suggest|"
+        r"what should i (?:get|order|try))\b",
+        norm,
+    ):
+        return AgentDecision(tool="get_popular_products", arguments={}, confidence=0.85)
 
-    # Follow-up resolution using conversation context
-    yes_like = bool(
-        re.search(r"^(yes|ya|yeah|yep|sure|ok|okay|please do|go ahead|do it|y)\b", norm)
+    # Explicit confirmation of an order summary, including a plain "yes".
+    if state == AWAITING_ORDER_CONFIRMATION:
+        if yes_like or re.fullmatch(r"(confirm|confirm order|place order|go ahead|ok|okay)", norm):
+            return AgentDecision(tool="confirm_order", arguments={"token": ""}, confidence=0.95)
+        if no_like or re.search(r"\b(not yet|wait|hold on)\b", norm):
+            return AgentDecision(tool="get_cart", arguments={}, confidence=0.8)
+
+    if pending == "awaiting_address_confirmation":
+        if no_like:
+            return AgentDecision(
+                tool="save_delivery_address", arguments={"text": "no"}, confidence=0.9
+            )
+        correction = re.search(
+            r"\b(change|update|correct|set|make)\s+(?:the\s+|my\s+)?"
+            r"(?:name|recipient|city|area|locality|pin|pincode|postal code|postcode|street|"
+            r"line 1|address|flat|house|building|instructions|landmark)\b",
+            norm,
+        ) or re.search(
+            r"\bmy\s+(?:name|city|area|pin|pincode|postal code|address|street|flat|house|building)\s+is\b",
+            norm,
+        )
+        if correction or re.search(
+            r"\b(same as last time|previous address|last address|usual address|saved address)\b",
+            norm,
+        ):
+            return AgentDecision(
+                tool="save_delivery_address", arguments={"text": text[:500]}, confidence=0.9
+            )
+
+    if state == COLLECTING_ADDRESS and re.search(
+        r"\b(same as last time|previous address|last address|usual address|saved address)\b",
+        norm,
+    ):
+        return AgentDecision(
+            tool="save_delivery_address", arguments={"text": text[:500]}, confidence=0.9
+        )
+
+    # Quantity edits: "make it 3", "change mango to 2", "add one more", "remove two".
+    set_quantity_match = re.search(
+        r"\b(?:set|change|update)\s+(?:the\s+|my\s+)?(?:quantity|qty)\b.*?\b(\d{1,2})\b",
+        norm,
     )
-    how_like = bool(
-        re.search(r"^(how|how do (you|u|i)|how to|what next|what do i do)\b", norm)
-    ) or norm in {"how", "how?"}
+    if set_quantity_match is None:
+        set_quantity_match = re.search(r"\bmake it\s+(\d{1,2})\b", norm)
+    if set_quantity_match is None:
+        set_quantity_match = re.search(r"\b(?:change|make|set)\b.+\bto\s+(\d{1,2})\b", norm)
+    if set_quantity_match and (
+        specific_product or re.search(r"\b(cart|quantity|qty|it|that|this|one)\b", norm)
+    ):
+        return AgentDecision(
+            tool="set_cart_quantity",
+            arguments={
+                "variant_ref": _cart_ref(text) or specific_product or "",
+                "quantity": int(set_quantity_match.group(1)),
+            },
+            confidence=0.9,
+        )
+
+    increase_match = re.search(
+        r"\b(?:add|increase|plus)\s+(?:by\s+)?(\d{1,2})\s*(?:more|extra)\b", norm
+    ) or re.search(r"\b(\d{1,2})\s+more\b", norm)
+    if increase_match:
+        return AgentDecision(
+            tool="adjust_cart_quantity",
+            arguments={
+                "variant_ref": _cart_ref(text) or specific_product or "",
+                "delta": int(increase_match.group(1)),
+            },
+            confidence=0.9,
+        )
+    if re.search(r"\b(?:one|two|three|four|five)\s+more\b", norm) or re.search(
+        r"\banother\s+(?:one|tub|pack|scoop|order|box)\b", norm
+    ):
+        return AgentDecision(
+            tool="adjust_cart_quantity",
+            arguments={
+                "variant_ref": _cart_ref(text) or specific_product or "",
+                "delta": max(1, extract_quantity(text)),
+            },
+            confidence=0.88,
+        )
+
+    decrease_match = re.search(
+        r"\b(?:remove|reduce|decrease|minus|take out|take off)\s+(?:by\s+)?(\d{1,2})\b",
+        norm,
+    ) or re.search(r"\b(\d{1,2})\s+(?:less|fewer)\b", norm)
+    if decrease_match:
+        return AgentDecision(
+            tool="adjust_cart_quantity",
+            arguments={
+                "variant_ref": _cart_ref(text) or specific_product or "",
+                "delta": -int(decrease_match.group(1)),
+            },
+            confidence=0.9,
+        )
+    if re.search(
+        r"\b(?:remove|reduce|decrease|take out|take off)\s+(?:one|two|three|four|five)\b",
+        norm,
+    ):
+        return AgentDecision(
+            tool="adjust_cart_quantity",
+            arguments={
+                "variant_ref": _cart_ref(text) or specific_product or "",
+                "delta": -max(1, extract_quantity(text)),
+            },
+            confidence=0.88,
+        )
+    if (
+        re.search(r"\b(remove|delete|drop|take out|take off)\b", norm)
+        and not is_question
+        and not re.search(r"\b(data|account|profile|privacy|personal)\b", norm)
+    ):
+        return AgentDecision(
+            tool="remove_cart_item",
+            arguments={"variant_ref": _cart_ref(text) or specific_product or ""},
+            confidence=0.86,
+        )
+
     if pending == "awaiting_variant" and last_product:
         # If user names a different product, don't treat as variant answer for last product.
         specific_now = match_product(text, names)
@@ -296,7 +542,6 @@ def rule_decide(
         # no product resolved: let agent ask clarifying question instead of empty-cart
         return AgentDecision(tool="search_products", arguments={"query": "", "limit": 6}, confidence=0.6)
 
-    is_question = bool(re.search(r"\?|^(do you|can you|is there|what|when|where|how)\b", norm))
     address_like = bool(
         re.search(
             r"\b(address|deliver to|my house|street|locality|pin ?code|pincode|road|rd|lane|ln|"
@@ -365,7 +610,6 @@ def rule_decide(
             norm,
         )
     )
-    specific_product = match_product(text, names)
     if action:
         decision = _add_decision(text, names)
         if decision:

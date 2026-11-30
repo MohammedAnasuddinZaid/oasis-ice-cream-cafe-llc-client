@@ -16,7 +16,13 @@ Production-oriented WhatsApp ice cream ordering agent built with the official **
   - AI provider abstraction with deterministic offline rules default; optional OpenAI-compatible provider. AI decisions are bounded to typed tools; prices/totals/confirmation/persistence remain deterministic backend code.
 - **Admin**
   - Authenticated admin JSON API (`/api/admin/*`) with Argon2 passwords, DB-backed sessions, CSRF for mutating requests, login throttling, audit log.
-  - Simple server-rendered dashboard at `/admin`.
+  - Server-rendered authoring dashboard at `/admin` with product/variant/image management, prompt-assisted drafts, FAQ/knowledge/buzzword editing, settings, knowledge-gap resolution, and diagnostics.
+- **Dynamic shop knowledge (CAG/RAG)**
+  - Local hybrid retrieval over products, FAQs, policies, and knowledge articles with phonetic/fuzzy normalization for typos and buzzwords.
+  - Versioned in-process shop snapshot cache with DB-backed invalidation, TTL, and bounded size.
+  - Admin edits bump `knowledge_version` and invalidate cache; chat reflects changes automatically.
+- **Conversation intelligence**
+  - Handles severe misspellings, buzzwords, quantity/size disambiguation, cart-item matching, address corrections, handoff cancellation, ordering pause, reorder-last-order, saved addresses, popular products, and knowledge-gap capture.
 - **Engineering**
   - FastAPI, SQLAlchemy 2.x, Alembic, Pydantic settings, pytest, Ruff, mypy.
   - SQLite for local dev/tests; PostgreSQL-ready via `DATABASE_URL`.
@@ -164,7 +170,7 @@ docs/                # assumptions, architecture, setup, ops, handover
 - No in-chat payment capture; orders are confirmed with pending payment method label.
 - Webhook processing is synchronous in MVP; idempotency protects correctness, but a queue/worker is recommended for higher volume.
 - Deterministic NLU covers common ordering intents; unusual phrasing may require clarification. AI is optional and bounded.
-- Admin UI is functional MVP, not a polished design system.
+- Admin UI is functional and authoring-oriented, but still a server-rendered MVP rather than a polished design system.
 - Live WhatsApp, template approval, business verification, rate limits, and production operations require client Meta/business setup.
 
 ## Security notes

@@ -11,7 +11,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from backend.app import __version__
-from backend.app.api import admin, health, mock, pages, webhooks
+from backend.app.api import admin, health, media, mock, pages, webhooks
 from backend.app.config import get_settings
 from backend.app.db.session import init_schema
 from backend.app.errors import AppError
@@ -88,4 +88,5 @@ app.include_router(health.router)
 app.include_router(webhooks.router)
 app.include_router(mock.router)
 app.include_router(admin.router)
+app.include_router(media.router)
 app.include_router(pages.router)

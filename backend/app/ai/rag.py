@@ -20,16 +20,23 @@ _TOKEN_FIXES = {
     "vaneila": "vanilla",
     "vanela": "vanilla",
     "vanlla": "vanilla",
+    "vanillla": "vanilla",
     "choclate": "chocolate",
     "chocolatee": "chocolate",
     "choclat": "chocolate",
+    "chocolet": "chocolate",
+    "choc": "chocolate",
     "choco": "chocolate",
     "strawbery": "strawberry",
     "strawberryy": "strawberry",
     "strabery": "strawberry",
+    "strawburry": "strawberry",
     "mangoose": "mango",
+    "mangoo": "mango",
     "butterscoch": "butterscotch",
     "butterscotchh": "butterscotch",
+    "cookis": "cookies",
+    "cookies n cream": "cookies and cream",
     "icream": "ice cream",
     "icecream": "ice cream",
     "icecreem": "ice cream",
@@ -48,6 +55,17 @@ _TOKEN_FIXES = {
     "yeah": "yes",
     "yep": "yes",
     "hav": "have",
+    "kitna": "how much",
+    "kitne": "how much",
+    "kya": "what",
+    "chahiye": "want",
+    "mujhe": "i want",
+    "dedo": "give",
+    "bhejo": "send",
+    "hai": "is",
+    "hain": "are",
+    "nahi": "no",
+    "haan": "yes",
     "do": "do",
 }
 
@@ -77,6 +95,23 @@ _STOPWORDS = {
     "it",
     "this",
     "that",
+    "kya",
+    "hai",
+    "hain",
+    "mujhe",
+    "chahiye",
+    "ka",
+    "ki",
+    "ke",
+    "mein",
+    "bhai",
+    "sir",
+    "madam",
+    "thoda",
+    "koi",
+    "kuch",
+    "aur",
+    "bhi",
 }
 
 
@@ -93,6 +128,7 @@ def _phonetic_key(token: str) -> str:
 def normalize_text(text: str) -> str:
     raw = (text or "").lower().strip()
     raw = re.sub(r"[^a-z0-9\s₹]", " ", raw)
+    raw = re.sub(r"\bn\b", "and", raw)
     tokens = []
     for tok in raw.split():
         tok = re.sub(r"(.)\1{2,}", r"\1\1", tok)  # yummyyy -> yummy
@@ -138,7 +174,10 @@ class HybridRetriever:
             name = normalize_text(p["product_name"])
             variant = normalize_text(f"{p['variant_name']} {p['size_label']}")
             hay = normalize_text(p.get("search_text", ""))
-            name_score = fuzz.WRatio(norm, name) / 100.0
+            name_score = max(
+                fuzz.WRatio(norm, name),
+                fuzz.token_set_ratio(norm, name),
+            ) / 100.0
             variant_score = fuzz.WRatio(norm, f"{name} {variant}") / 100.0
             partial = fuzz.token_set_ratio(norm, hay) / 100.0
             overlap = 0.0
@@ -146,9 +185,14 @@ class HybridRetriever:
                 h_tokens = set(_meaningful_tokens(hay))
                 overlap = len(q_tokens & h_tokens) / max(1, len(q_tokens))
             score = max(name_score, variant_score, partial) * 0.75 + overlap * 0.25
-            # boost exact token contains
-            if name and name in norm:
+            # A named product should win over a weaker variant-text match.
+            if name and (name in norm or norm in name):
                 score = max(score, 0.98)
+            # If the customer mentions a size, prefer the matching variant.
+            for token in q_tokens:
+                if token in variant and len(token) > 1:
+                    score = min(1.0, score + 0.04)
+                    break
             scored.append((score, p))
         scored.sort(key=lambda x: x[0], reverse=True)
 
@@ -187,9 +231,11 @@ class HybridRetriever:
         ranked = sorted(by_product.values(), key=lambda x: x["score"], reverse=True)
         return ranked[:limit]
 
-    def resolve_product(self, query: str) -> dict[str, Any] | None:
+    def resolve_product(self, query: str, *, min_score: float = 0.55) -> dict[str, Any] | None:
         matches = self.best_product_matches(query, limit=1)
-        return matches[0] if matches else None
+        if matches and matches[0]["score"] >= min_score:
+            return matches[0]
+        return None
 
     def variants_for_product(self, product_name: str, *, active_only: bool = True) -> list[dict[str, Any]]:
         norm = normalize_text(product_name)
@@ -241,13 +287,18 @@ class HybridRetriever:
     def apply_buzzwords(self, query: str) -> str:
         norm = normalize_text(query)
         out = norm
-        for b in self._buzzwords:
+        # Longest phrases first so "belgian choc" wins over "choc".
+        ordered = sorted(
+            self._buzzwords,
+            key=lambda b: len(str(b.get("trigger_phrase", ""))),
+            reverse=True,
+        )
+        for b in ordered:
             trig = normalize_text(b.get("trigger_phrase", ""))
-            canon = (b.get("canonical_term") or "").strip()
+            canon = normalize_text(b.get("canonical_term") or "")
             if not trig or not canon:
                 continue
-            if trig in out:
-                out = out.replace(trig, normalize_text(canon))
+            out = re.sub(rf"\b{re.escape(trig)}\b", canon, out)
         return out
 
     def search_policies(self, query: str, *, limit: int = 3) -> list[RetrievedChunk]:

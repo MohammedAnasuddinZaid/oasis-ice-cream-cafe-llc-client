@@ -31,18 +31,35 @@ class AddToCartInput(BaseModel):
 
 
 class SetQuantityInput(BaseModel):
-    variant_ref: str = Field(max_length=80)
+    variant_ref: str = Field(default="", max_length=80)
     quantity: int = Field(ge=0, le=20)
 
 
+class AdjustCartQuantityInput(BaseModel):
+    variant_ref: str = Field(default="", max_length=80)
+    delta: int = Field(ge=-20, le=20)
+
+
 class RemoveItemInput(BaseModel):
-    variant_ref: str = Field(max_length=80)
+    variant_ref: str = Field(default="", max_length=80)
 
 
 class ChangeCartItemInput(BaseModel):
     from_query: str = Field(max_length=200)
     to_query: str = Field(max_length=200)
     quantity: int = Field(default=1, ge=1, le=20)
+
+
+class ReorderInput(BaseModel):
+    replace: bool = False
+
+
+class PopularProductsInput(BaseModel):
+    limit: int = Field(default=3, ge=1, le=5)
+
+
+class CancelMyOrderInput(BaseModel):
+    order_number: str | None = Field(default=None, max_length=40)
 
 
 class EmptyInput(BaseModel):
@@ -131,6 +148,12 @@ TOOLS: dict[str, ToolDefinition] = {
         ToolDefinition(
             "set_cart_quantity", "Change the quantity of a cart item.", SetQuantityInput, True
         ),
+        ToolDefinition(
+            "adjust_cart_quantity",
+            "Add or remove a few units of an existing cart item.",
+            AdjustCartQuantityInput,
+            True,
+        ),
         ToolDefinition("remove_cart_item", "Remove one item from the cart.", RemoveItemInput, True),
         ToolDefinition(
             "change_cart_item",
@@ -174,6 +197,26 @@ TOOLS: dict[str, ToolDefinition] = {
         ),
         ToolDefinition(
             "get_order_status", "Return a status for the customer's own order.", OrderStatusInput
+        ),
+        ToolDefinition(
+            "list_my_orders", "List the customer's recent confirmed orders.", EmptyInput
+        ),
+        ToolDefinition(
+            "cancel_my_order",
+            "Cancel the customer's own order when it has not been prepared yet.",
+            CancelMyOrderInput,
+            True,
+        ),
+        ToolDefinition(
+            "reorder_last_order",
+            "Add every item from the customer's previous order to the cart.",
+            ReorderInput,
+            True,
+        ),
+        ToolDefinition(
+            "get_popular_products",
+            "Recommend popular catalogue items based on real order history.",
+            PopularProductsInput,
         ),
         ToolDefinition(
             "request_human_handoff", "Record a request for staff assistance.", HandoffInput, True

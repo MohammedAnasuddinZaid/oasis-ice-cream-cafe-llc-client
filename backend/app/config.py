@@ -64,6 +64,8 @@ class Settings(BaseSettings):
     admin_session_ttl_hours: int = 12
     admin_login_max_attempts: int = 5
     admin_login_lockout_minutes: int = 15
+    admin_upload_max_bytes: int = Field(default=3_000_000, ge=50_000, le=10_000_000)
+    media_root: str = "./data/uploads"
 
     # Deployment
     sentry_dsn: SecretStr | None = None

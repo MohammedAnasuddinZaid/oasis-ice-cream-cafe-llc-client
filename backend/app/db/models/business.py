@@ -20,6 +20,10 @@ class Business(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     timezone: Mapped[str] = mapped_column(String(64), default="Asia/Kolkata", nullable=False)
     locale: Mapped[str] = mapped_column(String(16), default="en", nullable=False)
     active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    # Bumped by every admin knowledge mutation. Lets every worker detect stale CAG caches.
+    knowledge_version: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0", nullable=False
+    )
 
 
 class BusinessSetting(UUIDPrimaryKeyMixin, TimestampMixin, Base):
@@ -47,3 +51,8 @@ class BusinessSetting(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     response_detail_level: Mapped[str] = mapped_column(String(32), default="balanced", nullable=False)
     fallback_escalation_message: Mapped[str] = mapped_column(Text, default="", nullable=False)
     custom_business_rules: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    # Operational kill-switch for ordering (holidays, kitchen overload, etc.).
+    accepting_orders: Mapped[bool] = mapped_column(
+        Boolean, default=True, server_default="1", nullable=False
+    )
+    pause_message: Mapped[str] = mapped_column(Text, default="", nullable=False)

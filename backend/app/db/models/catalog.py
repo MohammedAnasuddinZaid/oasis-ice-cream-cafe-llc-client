@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from sqlalchemy import Boolean, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, ForeignKey, Index, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from backend.app.db.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
@@ -10,7 +10,10 @@ from backend.app.db.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
 
 class Product(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __tablename__ = "products"
-    __table_args__ = (UniqueConstraint("business_id", "name", name="uq_product_business_name"),)
+    __table_args__ = (
+        UniqueConstraint("business_id", "name", name="uq_product_business_name"),
+        Index("ix_products_business_active", "business_id", "active"),
+    )
 
     business_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
     name: Mapped[str] = mapped_column(String(200), nullable=False)

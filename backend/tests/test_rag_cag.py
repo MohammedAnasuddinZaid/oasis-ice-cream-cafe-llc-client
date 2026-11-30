@@ -90,7 +90,15 @@ def test_buzzword_alias_resolves(db: Session) -> None:
     from backend.app.ai.cag import shop_knowledge_cache
     from backend.app.db.models.customer import BuzzwordAlias
     agent, conv, _customer, biz = _agent(db, "buzz-user")
-    db.add(BuzzwordAlias(business_id=biz.id, trigger_phrase="choco", canonical_term="Belgian Chocolate", target_type="product", active=True))
+    db.add(
+        BuzzwordAlias(
+            business_id=biz.id,
+            trigger_phrase="choco",
+            canonical_term="Belgian Chocolate",
+            target_type="product",
+            active=True,
+        )
+    )
     db.commit()
     shop_knowledge_cache.invalidate(biz.id)
     reply = agent.handle(conv, "do u have choco?").text.lower()

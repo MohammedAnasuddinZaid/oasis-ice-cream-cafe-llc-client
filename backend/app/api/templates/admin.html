@@ -8,12 +8,13 @@
     :root { color-scheme: light; font-family: system-ui, -apple-system, sans-serif; }
     body { margin: 0; background: #f5f7fb; color: #17223b; }
     header { background: #253a63; color: white; padding: 1rem 1.5rem; display: flex; justify-content: space-between; align-items: center; }
-    main { max-width: 1080px; margin: 1.5rem auto; padding: 0 1rem; }
+    main { max-width: 1180px; margin: 1.5rem auto; padding: 0 1rem; }
     section { background: white; border-radius: 10px; padding: 1.2rem; margin-bottom: 1rem; box-shadow: 0 1px 4px #d5dbe8; }
     button, input, select, textarea { font: inherit; padding: .5rem; border: 1px solid #c4ccdb; border-radius: 6px; }
     button { background: #2d6cdf; color: white; border: 0; cursor: pointer; }
     button.secondary { background: #65738d; }
     button.danger { background: #b42318; }
+    button.ghost { background: #eef2f8; color: #17223b; border: 1px solid #c4ccdb; }
     label { display: block; margin-top: .7rem; font-weight: 600; }
     input, textarea { width: 100%; box-sizing: border-box; }
     table { width: 100%; border-collapse: collapse; }
@@ -23,6 +24,11 @@
     .muted { color: #62708a; }
     #message { min-height: 1.5rem; }
     .tabs { display: flex; flex-wrap: wrap; gap: .5rem; margin-bottom: 1rem; }
+    .panel { border: 1px solid #e6eaf2; border-radius: 8px; padding: .8rem; margin-top: .8rem; background: #fafbfd; }
+    .small { font-size: .9rem; }
+    .image-preview { max-width: 160px; max-height: 160px; border-radius: 8px; border: 1px solid #d5dbe8; display: none; margin-top: .5rem; }
+    details { margin-top: .5rem; }
+    summary { cursor: pointer; font-weight: 600; }
   </style>
 </head>
 <body>
@@ -38,57 +44,190 @@
   </section>
   <div id="app" hidden>
     <div class="tabs">
-      <button data-tab="overview">Overview</button><button data-tab="products">Products</button>
-      <button data-tab="orders">Orders</button><button data-tab="customers">Customers</button>
-      <button data-tab="handoff">Handoff</button><button data-tab="settings">Settings</button>
-      <button data-tab="faqs">FAQs</button><button id="logout" class="secondary">Sign out</button>
+      <button data-tab="overview">Overview</button>
+      <button data-tab="products">Products</button>
+      <button data-tab="orders">Orders</button>
+      <button data-tab="customers">Customers</button>
+      <button data-tab="handoff">Handoff</button>
+      <button data-tab="gaps">Knowledge gaps</button>
+      <button data-tab="faqs">FAQs</button>
+      <button data-tab="knowledge">Knowledge</button>
+      <button data-tab="buzzwords">Buzzwords</button>
+      <button data-tab="settings">Settings</button>
+      <button data-tab="diagnostics">Diagnostics</button>
+      <button id="logout" class="secondary">Sign out</button>
     </div>
     <p id="message" class="muted"></p>
+
     <section id="tab-overview"><h2>Overview</h2><div id="overview"></div></section>
-    <section id="tab-products" hidden><h2>Products &amp; prices</h2>
+
+    <section id="tab-products" hidden>
+      <h2>Products, variants & prices</h2>
+      <div class="row">
+        <input id="product-search" placeholder="Search products">
+        <select id="product-active-filter"><option value="">All</option><option value="true">Active</option><option value="false">Inactive</option></select>
+        <button id="product-search-btn" class="ghost">Search</button>
+      </div>
       <div id="products"></div>
-      <h3>Add product</h3>
+
+      <h3>Add or edit product</h3>
       <form id="product-form">
-        <div class="row"><label>Name<input id="p-name" required></label><label>Category<input id="p-category" value="Ice Cream"></label></div>
+        <input id="edit-product-id" type="hidden">
+        <div class="row">
+          <label>Name<input id="p-name" required></label>
+          <label>Category<input id="p-category" value="Ice Cream"></label>
+          <label>Active<select id="p-active"><option value="true">Active</option><option value="false">Inactive</option></select></label>
+        </div>
         <label>Description<input id="p-description"></label>
-        <div class="row"><label>First variant name<input id="p-variant" value="Single serving" required></label>
-          <label>Price (rupees)<input id="p-price" type="number" min="1" step="0.01" required></label></div>
-        <p><button type="submit">Add product</button></p>
+        <div class="row">
+          <label>Ingredients<input id="p-ingredients"></label>
+          <label>Allergens<input id="p-allergens"></label>
+          <label>Dietary<input id="p-dietary"></label>
+        </div>
+        <label>Image URL<input id="p-image" placeholder="/media/... or https://..."></label>
+        <div class="row">
+          <label>Upload image<input id="p-image-file" type="file" accept="image/png,image/jpeg,image/webp,image/gif"></label>
+          <img id="p-image-preview" class="image-preview" alt="Preview">
+        </div>
+        <h4>Variants</h4>
+        <div id="variant-rows"></div>
+        <p><button type="button" id="add-variant-row" class="ghost">Add variant row</button></p>
+        <p><button type="submit" id="product-submit">Save product</button> <button type="button" id="product-reset" class="secondary">Reset</button></p>
       </form>
+
+      <h3>Prompt-assisted authoring</h3>
+      <div class="panel">
+        <label>Prompt<textarea id="product-prompt" rows="4" placeholder="Add Belgian Chocolate, 500 ml at 250 and 1 litre at 450, contains milk, vegan no"></textarea></label>
+        <div class="row">
+          <button type="button" id="product-draft-btn" class="ghost">Preview draft</button>
+          <button type="button" id="product-draft-apply" class="ghost">Apply draft to form</button>
+        </div>
+        <pre id="product-draft-output" class="small muted"></pre>
+      </div>
     </section>
+
     <section id="tab-orders" hidden><h2>Orders</h2><div id="orders"></div></section>
-    <section id="tab-customers" hidden><h2>Customers</h2>
+
+    <section id="tab-customers" hidden>
+      <h2>Customers</h2>
       <div class="row"><input id="customer-search" placeholder="Search name, phone or WhatsApp ID"><button id="customer-search-btn">Search</button></div>
       <div id="customers"></div>
     </section>
+
     <section id="tab-handoff" hidden><h2>Human handoff queue</h2><div id="handoff"></div></section>
-    <section id="tab-settings" hidden><h2>Company & AI settings</h2>
+
+    <section id="tab-gaps" hidden>
+      <h2>Knowledge gaps</h2>
+      <p class="muted">Questions customers asked that the assistant could not answer from configured knowledge. Answer them to create an FAQ and mark the gap resolved.</p>
+      <div class="row">
+        <label><input id="gaps-include-resolved" type="checkbox"> Include resolved</label>
+        <button id="gaps-refresh" class="ghost">Refresh</button>
+      </div>
+      <div id="gaps"></div>
+    </section>
+
+    <section id="tab-faqs" hidden>
+      <h2>FAQs</h2><div id="faqs"></div>
+      <form id="faq-form">
+        <label>Question<input id="f-question" required></label>
+        <label>Answer<textarea id="f-answer" required></textarea></label>
+        <div class="row"><label>Category<input id="f-category" value="general"></label><label>Keywords<input id="f-keywords"></label></div>
+        <p><button type="submit">Add FAQ</button></p>
+      </form>
+      <h3>Prompt-assisted FAQ</h3>
+      <div class="panel">
+        <label>Prompt<textarea id="faq-prompt" rows="3" placeholder="Q: Do you deliver? A: Yes, within 5 km..."></textarea></label>
+        <div class="row"><button type="button" id="faq-draft-btn" class="ghost">Preview draft</button><button type="button" id="faq-draft-apply" class="ghost">Apply draft</button></div>
+        <pre id="faq-draft-output" class="small muted"></pre>
+      </div>
+    </section>
+
+    <section id="tab-knowledge" hidden>
+      <h2>Knowledge Articles</h2><p class="muted">Policies, offers, dietary info, and any custom knowledge the chatbot should answer from.</p><div id="knowledge"></div>
+      <form id="knowledge-form">
+        <label>Title<input id="k-title" required></label>
+        <div class="row"><label>Category<input id="k-category" value="general"></label><label>Keywords<input id="k-keywords"></label></div>
+        <label>Content<textarea id="k-content" rows="4" required></textarea></label>
+        <p><button type="submit">Add Article</button></p>
+      </form>
+      <h3>Prompt-assisted knowledge</h3>
+      <div class="panel">
+        <label>Prompt<textarea id="knowledge-prompt" rows="4" placeholder="Title: Refund policy\nContent: Refunds are issued..."></textarea></label>
+        <div class="row"><button type="button" id="knowledge-draft-btn" class="ghost">Preview draft</button><button type="button" id="knowledge-draft-apply" class="ghost">Apply draft</button></div>
+        <pre id="knowledge-draft-output" class="small muted"></pre>
+      </div>
+    </section>
+
+    <section id="tab-buzzwords" hidden>
+      <h2>Buzzwords / Synonyms</h2><p class="muted">Map misspellings, slang, or aliases to canonical terms.</p><div id="buzzwords"></div>
+      <form id="buzzword-form">
+        <div class="row">
+          <label>Trigger phrase<input id="b-trigger" required></label>
+          <label>Canonical term<input id="b-canonical" required></label>
+        </div>
+        <div class="row">
+          <label>Target type<select id="b-type"><option value="product">product</option><option value="variant">variant</option><option value="category">category</option><option value="intent">intent</option><option value="faq">faq</option></select></label>
+          <label>Notes<input id="b-notes"></label>
+        </div>
+        <p><button type="submit">Add Buzzword</button></p>
+      </form>
+      <h3>Prompt-assisted buzzword</h3>
+      <div class="panel">
+        <label>Prompt<textarea id="buzzword-prompt" rows="3" placeholder="When customers say choco, they mean Belgian Chocolate"></textarea></label>
+        <div class="row"><button type="button" id="buzzword-draft-btn" class="ghost">Preview draft</button><button type="button" id="buzzword-draft-apply" class="ghost">Apply draft</button></div>
+        <pre id="buzzword-draft-output" class="small muted"></pre>
+      </div>
+    </section>
+
+    <section id="tab-settings" hidden>
+      <h2>Company & AI settings</h2>
       <form id="settings-form">
         <label>Company name<input id="s-name"></label>
         <label>Description<textarea id="s-description"></textarea></label>
-        <div class="row"><label>Minimum order (rupees)<input id="s-min" type="number" min="0" step="0.01"></label>
-          <label>Currency<input id="s-currency"></label></div>
+        <div class="row">
+          <label>Contact email<input id="s-email" type="email"></label>
+          <label>Contact phone<input id="s-phone"></label>
+        </div>
+        <label>Address<textarea id="s-address"></textarea></label>
+        <label>Business hours (JSON)<textarea id="s-hours" rows="4"></textarea></label>
+        <div class="row">
+          <label>Minimum order (rupees)<input id="s-min" type="number" min="0" step="0.01"></label>
+          <label>Currency<input id="s-currency"></label>
+          <label>Free delivery threshold (rupees)<input id="s-free" type="number" min="0" step="0.01"></label>
+        </div>
         <label>Delivery zones (JSON array)<textarea id="s-zones" rows="6"></textarea></label>
-        <label>Payment methods (JSON array)<textarea id="s-payments" rows="2"></textarea></label>
+        <div class="row">
+          <label>Payment methods (JSON array)<textarea id="s-payments" rows="2"></textarea></label>
+          <label>Ordering methods (JSON array)<textarea id="s-methods" rows="2"></textarea></label>
+        </div>
+        <label><input id="s-pickup" type="checkbox"> Pickup enabled</label>
+        <label><input id="s-accepting" type="checkbox" checked> Accepting orders</label>
+        <label>Pause message<textarea id="s-pause" rows="2"></textarea></label>
         <h3>AI Persona</h3>
-        <div class="row"><label>Bot name<input id="s-bot-name" placeholder="Frosty Scoops Assistant"></label>
-          <label>Brand voice<input id="s-brand-voice" placeholder="warm and friendly"></label></div>
-        <div class="row"><label>Response detail<select id="s-detail"><option value="concise">concise</option><option value="balanced" selected>balanced</option><option value="detailed">detailed</option></select></label></div>
+        <div class="row">
+          <label>Bot name<input id="s-bot-name"></label>
+          <label>Brand voice<input id="s-brand-voice"></label>
+        </div>
+        <div class="row">
+          <label>Response detail<select id="s-detail"><option value="concise">concise</option><option value="balanced" selected>balanced</option><option value="detailed">detailed</option></select></label>
+          <label>Max cart quantity<input id="s-maxqty" type="number" min="1"></label>
+          <label>Cart timeout minutes<input id="s-timeout" type="number" min="5"></label>
+        </div>
         <label>Fallback escalation message<textarea id="s-fallback" rows="2"></textarea></label>
-        <label>Custom business rules / instructions<textarea id="s-rules" rows="4" placeholder="e.g. Always recommend waffle cones; mention allergens when asked; keep replies short."></textarea></label>
+        <label>Custom business rules / instructions<textarea id="s-rules" rows="4"></textarea></label>
+        <label>Announcements<textarea id="s-announcements" rows="2"></textarea></label>
+        <label>Cancellation policy<textarea id="s-cancel" rows="2"></textarea></label>
+        <label>Refund policy<textarea id="s-refund" rows="2"></textarea></label>
+        <label>Privacy notice<textarea id="s-privacy" rows="2"></textarea></label>
+        <label>Support instructions<textarea id="s-support" rows="2"></textarea></label>
         <p><button type="submit">Save settings</button></p>
       </form>
     </section>
-    <section id="tab-faqs" hidden><h2>FAQs</h2><div id="faqs"></div>
-      <form id="faq-form"><label>Question<input id="f-question" required></label><label>Answer<textarea id="f-answer" required></textarea></label>
-      <div class="row"><label>Category<input id="f-category" value="general"></label><label>Keywords<input id="f-keywords"></label></div>
-      <p><button type="submit">Add FAQ</button></p></form>
-    </section>
-    <section id="tab-knowledge" hidden><h2>Knowledge Articles</h2><p class="muted">Add policies, offers, dietary info, or any custom knowledge the chatbot should answer from.</p><div id="knowledge"></div>
-      <form id="knowledge-form"><label>Title<input id="k-title" required></label><div class="row"><label>Category<input id="k-category" value="general"></label><label>Keywords<input id="k-keywords"></label></div><label>Content<textarea id="k-content" rows="4" required></textarea></label><p><button type="submit">Add Article</button></p></form>
-    </section>
-    <section id="tab-buzzwords" hidden><h2>Buzzwords / Synonyms</h2><p class="muted">Map misspellings, slang, or aliases to canonical terms (e.g. "vinila" ? "vanilla", "cod" ? "cash on delivery").</p><div id="buzzwords"></div>
-      <form id="buzzword-form"><div class="row"><label>Trigger phrase<input id="b-trigger" required></label><label>Canonical term<input id="b-canonical" required></label></div><div class="row"><label>Target type<select id="b-type"><option value="product">product</option><option value="variant">variant</option><option value="category">category</option><option value="intent">intent</option><option value="faq">faq</option></select></label><label>Notes<input id="b-notes"></label></div><p><button type="submit">Add Buzzword</button></p></form>
+
+    <section id="tab-diagnostics" hidden>
+      <h2>Diagnostics</h2>
+      <div id="diagnostics"></div>
+      <p><button id="diagnostics-refresh" class="ghost">Refresh</button></p>
     </section>
   </div>
 </main>
@@ -116,6 +255,11 @@ function table(headers, rows) {
   return t;
 }
 function showLogin() { $('login-section').hidden = false; $('app').hidden = true; $('who').textContent = ''; }
+let productDraft = null;
+let faqDraft = null;
+let knowledgeDraft = null;
+let buzzwordDraft = null;
+
 $('login-form').addEventListener('submit', async e => {
   e.preventDefault(); msg('Signing in…');
   try {
@@ -128,8 +272,10 @@ $('logout').addEventListener('click', async () => { await api('/api/admin/logout
 document.querySelectorAll('[data-tab]').forEach(b => b.addEventListener('click', () => loadTab(b.dataset.tab)));
 function loadTab(tab) {
   document.querySelectorAll('section[id^="tab-"]').forEach(s => s.hidden = s.id !== `tab-${tab}`);
-  ({overview: loadOverview, products: loadProducts, orders: loadOrders, customers: loadCustomers, handoff: loadHandoff, settings: loadSettings, faqs: loadFaqs, knowledge: loadKnowledge, buzzwords: loadBuzzwords})[tab]();
+  const loaders = {overview: loadOverview, products: loadProducts, orders: loadOrders, customers: loadCustomers, handoff: loadHandoff, gaps: loadGaps, faqs: loadFaqs, knowledge: loadKnowledge, buzzwords: loadBuzzwords, settings: loadSettings, diagnostics: loadDiagnostics};
+  if (loaders[tab]) loaders[tab]();
 }
+
 async function loadOverview() {
   try {
     const d = await api('/api/admin/overview');
@@ -138,33 +284,183 @@ async function loadOverview() {
       ['Pending handoffs', d.pending_handoffs], ['Orders by status', JSON.stringify(d.orders_by_status)]]));
   } catch (e) { msg(e.message); }
 }
+
+function variantRow(v = {}) {
+  const wrap = document.createElement('div');
+  wrap.className = 'panel';
+  wrap.innerHTML = `
+    <div class="row">
+      <label>Name<input class="vr-name" value="${v.name || ''}"></label>
+      <label>Size label<input class="vr-size" value="${v.size_label || ''}"></label>
+      <label>Price (rupees)<input class="vr-price" type="number" min="0.01" step="0.01" value="${v.price_minor ? (v.price_minor/100).toFixed(2) : ''}"></label>
+    </div>
+    <div class="row">
+      <label>Stock<input class="vr-stock" type="number" min="0" value="${v.stock_quantity ?? ''}"></label>
+      <label><input class="vr-track" type="checkbox" ${v.track_stock ? 'checked' : ''}> Track stock</label>
+      <label><input class="vr-active" type="checkbox" ${v.active === false ? '' : 'checked'}> Active</label>
+      <button type="button" class="danger remove-variant-row">Remove</button>
+    </div>`;
+  wrap.querySelector('.remove-variant-row').onclick = () => wrap.remove();
+  return wrap;
+}
+function collectVariants() {
+  return [...document.querySelectorAll('#variant-rows .panel')].map(w => ({
+    name: w.querySelector('.vr-name').value,
+    size_label: w.querySelector('.vr-size').value,
+    price_minor: Math.round(Number(w.querySelector('.vr-price').value) * 100),
+    stock_quantity: w.querySelector('.vr-stock').value === '' ? null : Number(w.querySelector('.vr-stock').value),
+    track_stock: w.querySelector('.vr-track').checked,
+    active: w.querySelector('.vr-active').checked,
+  }));
+}
+$('add-variant-row').addEventListener('click', () => $('variant-rows').appendChild(variantRow()));
+if (!$('variant-rows').children.length) $('variant-rows').appendChild(variantRow());
+
+async function uploadSelectedImage() {
+  const file = $('p-image-file').files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = async () => {
+    try {
+      const result = await api('/api/admin/uploads/image', {method: 'POST', body: JSON.stringify({
+        filename: file.name, content_type: file.type, data_base64: reader.result})});
+      $('p-image').value = result.url;
+      const preview = $('p-image-preview'); preview.src = result.url; preview.style.display = 'block';
+      msg('Image uploaded.');
+    } catch (err) { msg(err.message); }
+  };
+  reader.readAsDataURL(file);
+}
+$('p-image-file').addEventListener('change', uploadSelectedImage);
+$('p-image').addEventListener('input', () => {
+  const preview = $('p-image-preview');
+  if ($('p-image').value) { preview.src = $('p-image').value; preview.style.display = 'block'; }
+  else preview.style.display = 'none';
+});
+
 async function loadProducts() {
   try {
-    const d = await api('/api/admin/products?limit=100');
-    $('products').replaceChildren(table(['Product', 'Category', 'Variant', 'Price (minor)', 'Active', 'Price edit'], d.items.map(p => {
-      const wrap = document.createElement('span');
+    const q = encodeURIComponent($('product-search').value);
+    const active = $('product-active-filter').value;
+    const d = await api(`/api/admin/products?limit=100&search=${q}${active ? '&active=' + active : ''}`);
+    const rows = d.items.map(p => {
+      const edit = document.createElement('button'); edit.textContent = 'Edit'; edit.className = 'ghost';
+      edit.onclick = () => editProduct(p);
+      const deactivate = document.createElement('button'); deactivate.textContent = 'Deactivate'; deactivate.className = 'danger';
+      deactivate.onclick = async () => {
+        if (!confirm(`Deactivate ${p.name}?`)) return;
+        await api(`/api/admin/products/${p.id}`, {method: 'DELETE'});
+        msg('Product deactivated.'); loadProducts();
+      };
+      const variants = document.createElement('details');
+      const summary = document.createElement('summary'); summary.textContent = `${p.variants.length} variants`;
+      variants.appendChild(summary);
       p.variants.forEach(v => {
-        const row = document.createElement('div');
-        row.append(document.createTextNode(`${v.name}: `));
-        const input = document.createElement('input'); input.type = 'number'; input.min = '1'; input.value = v.price_minor; input.style.width = '110px';
-        const btn = document.createElement('button'); btn.textContent = 'Save'; btn.style.marginLeft = '.3rem';
-        btn.onclick = async () => { try { await api(`/api/admin/variants/${v.id}`, {method: 'PATCH', body: JSON.stringify({price_minor: Number(input.value)})}); msg('Price saved.'); loadProducts(); } catch (err) { msg(err.message); } };
-        row.append(input, btn); wrap.appendChild(row);
+        const line = document.createElement('div');
+        line.className = 'row';
+        line.innerHTML = `
+          <input class="v-name" value="${v.name}" style="flex:2">
+          <input class="v-size" value="${v.size_label || ''}" style="flex:2">
+          <input class="v-price" type="number" value="${v.price_minor}" style="flex:1">
+          <input class="v-stock" type="number" value="${v.stock_quantity ?? ''}" style="flex:1">
+          <label style="flex:1"><input class="v-track" type="checkbox" ${v.track_stock ? 'checked' : ''}> stock</label>
+          <label style="flex:1"><input class="v-active" type="checkbox" ${v.active ? 'checked' : ''}> active</label>`;
+        const save = document.createElement('button'); save.textContent = 'Save'; save.className = 'ghost';
+        save.onclick = async () => {
+          try {
+            await api(`/api/admin/variants/${v.id}`, {method: 'PATCH', body: JSON.stringify({
+              name: line.querySelector('.v-name').value,
+              size_label: line.querySelector('.v-size').value,
+              price_minor: Number(line.querySelector('.v-price').value),
+              stock_quantity: line.querySelector('.v-stock').value === '' ? null : Number(line.querySelector('.v-stock').value),
+              track_stock: line.querySelector('.v-track').checked,
+              active: line.querySelector('.v-active').checked,
+            })});
+            msg('Variant saved.'); loadProducts();
+          } catch (err) { msg(err.message); }
+        };
+        line.appendChild(save);
+        variants.appendChild(line);
       });
-      return [p.name, p.category, wrap, '', p.active ? 'Yes' : 'No', ''];
-    })));
+      const addV = document.createElement('button'); addV.textContent = 'Add variant'; addV.className = 'ghost';
+      addV.onclick = async () => {
+        const name = prompt('Variant name'); if (!name) return;
+        const price = prompt('Price in rupees'); if (!price) return;
+        try {
+          await api(`/api/admin/products/${p.id}/variants`, {method: 'POST', body: JSON.stringify({
+            name, price_minor: Math.round(Number(price) * 100), size_label: prompt('Size label (optional)') || ''
+          })});
+          msg('Variant added.'); loadProducts();
+        } catch (err) { msg(err.message); }
+      };
+      variants.appendChild(addV);
+      const actions = document.createElement('div'); actions.append(edit, deactivate);
+      return [p.name, p.category, p.active ? 'Yes' : 'No', variants, actions];
+    });
+    $('products').replaceChildren(table(['Product', 'Category', 'Active', 'Variants', 'Actions'], rows));
   } catch (e) { msg(e.message); }
 }
+function editProduct(p) {
+  $('edit-product-id').value = p.id;
+  $('p-name').value = p.name; $('p-category').value = p.category; $('p-description').value = p.description || '';
+  $('p-ingredients').value = p.ingredients || ''; $('p-allergens').value = p.allergens || ''; $('p-dietary').value = p.dietary || '';
+  $('p-image').value = p.image_url || ''; $('p-active').value = p.active ? 'true' : 'false';
+  $('variant-rows').replaceChildren();
+  (p.variants || []).forEach(v => $('variant-rows').appendChild(variantRow(v)));
+  if (!$('variant-rows').children.length) $('variant-rows').appendChild(variantRow());
+  $('product-submit').textContent = 'Update product';
+  window.scrollTo(0, $('product-form').offsetTop);
+}
+$('product-search-btn').addEventListener('click', loadProducts);
+$('product-reset').addEventListener('click', () => {
+  $('edit-product-id').value = ''; $('product-form').reset(); $('variant-rows').replaceChildren(); $('variant-rows').appendChild(variantRow());
+  $('product-submit').textContent = 'Save product';
+});
+
 $('product-form').addEventListener('submit', async e => {
   e.preventDefault();
-  const price = Math.round(Number($('p-price').value) * 100);
+  const id = $('edit-product-id').value;
+  const payload = {
+    name: $('p-name').value, category: $('p-category').value, description: $('p-description').value,
+    ingredients: $('p-ingredients').value, allergens: $('p-allergens').value, dietary: $('p-dietary').value,
+    image_url: $('p-image').value || null, active: $('p-active').value === 'true',
+  };
   try {
-    await api('/api/admin/products', {method: 'POST', body: JSON.stringify({
-      name: $('p-name').value, category: $('p-category').value, description: $('p-description').value,
-      variants: [{name: $('p-variant').value, price_minor: price}]})});
-    msg('Product added.'); e.target.reset(); loadProducts();
+    if (id) {
+      await api(`/api/admin/products/${id}`, {method: 'PATCH', body: JSON.stringify(payload)});
+      msg('Product updated.');
+    } else {
+      payload.variants = collectVariants();
+      await api('/api/admin/products', {method: 'POST', body: JSON.stringify(payload)});
+      msg('Product added.');
+    }
+    $('product-reset').click();
+    loadProducts();
   } catch (err) { msg(err.message); }
 });
+
+async function runDraft(endpoint, prompt, outputEl) {
+  try {
+    const d = await api(endpoint, {method: 'POST', body: JSON.stringify({prompt})});
+    outputEl.textContent = JSON.stringify(d, null, 2);
+    return d;
+  } catch (err) { outputEl.textContent = err.message; return null; }
+}
+$('product-draft-btn').addEventListener('click', async () => {
+  productDraft = await runDraft('/api/admin/assist/product-draft', $('product-prompt').value, $('product-draft-output'));
+});
+$('product-draft-apply').addEventListener('click', () => {
+  if (!productDraft?.draft) return msg('Preview a draft first.');
+  const d = productDraft.draft;
+  $('p-name').value = d.name || ''; $('p-category').value = d.category || 'Ice Cream'; $('p-description').value = d.description || '';
+  $('p-ingredients').value = d.ingredients || ''; $('p-allergens').value = d.allergens || ''; $('p-dietary').value = d.dietary || '';
+  $('p-image').value = d.image_url || ''; $('p-active').value = d.active ? 'true' : 'false';
+  $('variant-rows').replaceChildren();
+  (d.variants || []).forEach(v => $('variant-rows').appendChild(variantRow(v)));
+  if (!$('variant-rows').children.length) $('variant-rows').appendChild(variantRow());
+  msg('Draft applied. Review before saving.');
+});
+
 async function loadOrders() {
   try {
     const d = await api('/api/admin/orders?limit=100');
@@ -181,6 +477,7 @@ async function loadOrders() {
     })));
   } catch (e) { msg(e.message); }
 }
+
 async function loadCustomers() {
   try {
     const q = encodeURIComponent($('customer-search').value);
@@ -193,6 +490,7 @@ async function loadCustomers() {
   } catch (e) { msg(e.message); }
 }
 $('customer-search-btn').addEventListener('click', loadCustomers);
+
 async function loadHandoff() {
   try {
     const d = await api('/api/admin/conversations?handoff=true&limit=100');
@@ -206,29 +504,36 @@ async function loadHandoff() {
     })));
   } catch (e) { msg(e.message); }
 }
-async function loadSettings() {
+
+async function loadGaps() {
   try {
-    const d = await api('/api/admin/settings');
-    $('s-name').value = d.business.name || ''; $('s-description').value = d.business.description || '';
-    $('s-min').value = (d.settings.minimum_order_minor / 100).toFixed(2); $('s-currency').value = d.settings.currency;
-    $('s-zones').value = JSON.stringify(d.settings.delivery_zones, null, 2); $('s-payments').value = JSON.stringify(d.settings.payment_methods, null, 2);
-    $('s-bot-name').value = d.settings.bot_name || ''; $('s-brand-voice').value = d.settings.brand_voice || '';
-    $('s-detail').value = d.settings.response_detail_level || 'balanced';
-    $('s-fallback').value = d.settings.fallback_escalation_message || ''; $('s-rules').value = d.settings.custom_business_rules || '';
+    const include = $('gaps-include-resolved').checked;
+    const d = await api(`/api/admin/knowledge-gaps?include_resolved=${include}&limit=100`);
+    const rows = d.items.map(g => {
+      const answer = document.createElement('textarea'); answer.rows = 3; answer.style.width = '100%';
+      const resolveBtn = document.createElement('button'); resolveBtn.textContent = 'Create FAQ & resolve'; resolveBtn.className = 'ghost';
+      resolveBtn.onclick = async () => {
+        try {
+          await api(`/api/admin/knowledge-gaps/${g.id}`, {method: 'PATCH', body: JSON.stringify({resolved: true, answer: answer.value, category: 'from-gap'})});
+          msg('Gap resolved and FAQ created.'); loadGaps(); loadFaqs();
+        } catch (err) { msg(err.message); }
+      };
+      const reopenBtn = document.createElement('button'); reopenBtn.textContent = g.resolved ? 'Reopen' : 'Resolve only'; reopenBtn.className = 'secondary';
+      reopenBtn.onclick = async () => {
+        try {
+          await api(`/api/admin/knowledge-gaps/${g.id}`, {method: 'PATCH', body: JSON.stringify({resolved: !g.resolved})});
+          msg('Gap updated.'); loadGaps();
+        } catch (err) { msg(err.message); }
+      };
+      const actions = document.createElement('div'); actions.append(resolveBtn, reopenBtn);
+      return [g.question, g.occurrences, g.resolved ? 'Resolved' : 'Open', g.last_asked_at, answer, actions];
+    });
+    $('gaps').replaceChildren(table(['Question', 'Occurrences', 'Status', 'Last asked', 'Answer (optional)', 'Actions'], rows));
   } catch (e) { msg(e.message); }
 }
-$('settings-form').addEventListener('submit', async e => {
-  e.preventDefault();
-  try {
-    await api('/api/admin/settings/business', {method: 'PATCH', body: JSON.stringify({name: $('s-name').value, description: $('s-description').value})});
-    await api('/api/admin/settings', {method: 'PATCH', body: JSON.stringify({
-      minimum_order_minor: Math.round(Number($('s-min').value) * 100), currency: $('s-currency').value,
-      delivery_zones: JSON.parse($('s-zones').value), payment_methods: JSON.parse($('s-payments').value),
-      bot_name: $('s-bot-name').value, brand_voice: $('s-brand-voice').value, response_detail_level: $('s-detail').value,
-      fallback_escalation_message: $('s-fallback').value, custom_business_rules: $('s-rules').value})});
-    msg('Settings saved. Chatbot will use updated persona/knowledge on next message.');
-  } catch (err) { msg(err.message); }
-});
+$('gaps-refresh').addEventListener('click', loadGaps);
+$('gaps-include-resolved').addEventListener('change', loadGaps);
+
 async function loadFaqs() {
   try {
     const d = await api('/api/admin/faqs');
@@ -244,6 +549,16 @@ $('faq-form').addEventListener('submit', async e => {
   try { await api('/api/admin/faqs', {method: 'POST', body: JSON.stringify({question: $('f-question').value, answer: $('f-answer').value, category: $('f-category').value, keywords: $('f-keywords').value})}); msg('FAQ added.'); e.target.reset(); loadFaqs(); }
   catch (err) { msg(err.message); }
 });
+$('faq-draft-btn').addEventListener('click', async () => {
+  faqDraft = await runDraft('/api/admin/assist/faq-draft', $('faq-prompt').value, $('faq-draft-output'));
+});
+$('faq-draft-apply').addEventListener('click', () => {
+  if (!faqDraft?.draft) return msg('Preview a draft first.');
+  const d = faqDraft.draft;
+  $('f-question').value = d.question || ''; $('f-answer').value = d.answer || ''; $('f-category').value = d.category || 'general'; $('f-keywords').value = d.keywords || '';
+  msg('Draft applied. Review before saving.');
+});
+
 async function loadKnowledge() {
   try {
     const d = await api('/api/admin/knowledge');
@@ -259,6 +574,16 @@ $('knowledge-form').addEventListener('submit', async e => {
   try { await api('/api/admin/knowledge', {method:'POST', body: JSON.stringify({title:$('k-title').value, category:$('k-category').value, keywords:$('k-keywords').value, content:$('k-content').value})}); msg('Knowledge article added.'); e.target.reset(); loadKnowledge(); }
   catch(err){ msg(err.message); }
 });
+$('knowledge-draft-btn').addEventListener('click', async () => {
+  knowledgeDraft = await runDraft('/api/admin/assist/knowledge-draft', $('knowledge-prompt').value, $('knowledge-draft-output'));
+});
+$('knowledge-draft-apply').addEventListener('click', () => {
+  if (!knowledgeDraft?.draft) return msg('Preview a draft first.');
+  const d = knowledgeDraft.draft;
+  $('k-title').value = d.title || ''; $('k-category').value = d.category || 'general'; $('k-keywords').value = d.keywords || ''; $('k-content').value = d.content || '';
+  msg('Draft applied. Review before saving.');
+});
+
 async function loadBuzzwords() {
   try {
     const d = await api('/api/admin/buzzwords');
@@ -274,6 +599,80 @@ $('buzzword-form').addEventListener('submit', async e => {
   try { await api('/api/admin/buzzwords', {method:'POST', body: JSON.stringify({trigger_phrase:$('b-trigger').value, canonical_term:$('b-canonical').value, target_type:$('b-type').value, notes:$('b-notes').value})}); msg('Buzzword added.'); e.target.reset(); loadBuzzwords(); }
   catch(err){ msg(err.message); }
 });
+$('buzzword-draft-btn').addEventListener('click', async () => {
+  buzzwordDraft = await runDraft('/api/admin/assist/buzzword-draft', $('buzzword-prompt').value, $('buzzword-draft-output'));
+});
+$('buzzword-draft-apply').addEventListener('click', () => {
+  if (!buzzwordDraft?.draft) return msg('Preview a draft first.');
+  const d = buzzwordDraft.draft;
+  $('b-trigger').value = d.trigger_phrase || ''; $('b-canonical').value = d.canonical_term || ''; $('b-type').value = d.target_type || 'product'; $('b-notes').value = d.notes || '';
+  msg('Draft applied. Review before saving.');
+});
+
+async function loadSettings() {
+  try {
+    const d = await api('/api/admin/settings');
+    const b = d.business; const s = d.settings;
+    $('s-name').value = b.name || ''; $('s-description').value = b.description || '';
+    $('s-email').value = b.contact_email || ''; $('s-phone').value = b.contact_phone || '';
+    $('s-address').value = b.address || ''; $('s-hours').value = JSON.stringify(b.business_hours || {}, null, 2);
+    $('s-min').value = (s.minimum_order_minor / 100).toFixed(2); $('s-currency').value = s.currency;
+    $('s-free').value = (s.free_delivery_threshold_minor / 100).toFixed(2);
+    $('s-zones').value = JSON.stringify(s.delivery_zones || [], null, 2);
+    $('s-payments').value = JSON.stringify(s.payment_methods || [], null, 2);
+    $('s-methods').value = JSON.stringify(s.ordering_methods || [], null, 2);
+    $('s-pickup').checked = !!s.pickup_enabled; $('s-accepting').checked = !!s.accepting_orders;
+    $('s-pause').value = s.pause_message || '';
+    $('s-bot-name').value = s.bot_name || ''; $('s-brand-voice').value = s.brand_voice || '';
+    $('s-detail').value = s.response_detail_level || 'balanced';
+    $('s-maxqty').value = s.max_cart_quantity; $('s-timeout').value = s.cart_timeout_minutes;
+    $('s-fallback').value = s.fallback_escalation_message || ''; $('s-rules').value = s.custom_business_rules || '';
+    $('s-announcements').value = s.announcements || ''; $('s-cancel').value = s.cancellation_policy || '';
+    $('s-refund').value = s.refund_policy || ''; $('s-privacy').value = s.privacy_notice || '';
+    $('s-support').value = s.support_instructions || '';
+  } catch (e) { msg(e.message); }
+}
+$('settings-form').addEventListener('submit', async e => {
+  e.preventDefault();
+  try {
+    await api('/api/admin/settings/business', {method: 'PATCH', body: JSON.stringify({
+      name: $('s-name').value, description: $('s-description').value, contact_email: $('s-email').value,
+      contact_phone: $('s-phone').value, address: $('s-address').value, business_hours: JSON.parse($('s-hours').value || '{}')})});
+    await api('/api/admin/settings', {method: 'PATCH', body: JSON.stringify({
+      minimum_order_minor: Math.round(Number($('s-min').value) * 100),
+      currency: $('s-currency').value,
+      free_delivery_threshold_minor: Math.round(Number($('s-free').value) * 100),
+      delivery_zones: JSON.parse($('s-zones').value || '[]'),
+      payment_methods: JSON.parse($('s-payments').value || '[]'),
+      ordering_methods: JSON.parse($('s-methods').value || '[]'),
+      pickup_enabled: $('s-pickup').checked,
+      accepting_orders: $('s-accepting').checked,
+      pause_message: $('s-pause').value,
+      bot_name: $('s-bot-name').value, brand_voice: $('s-brand-voice').value,
+      response_detail_level: $('s-detail').value,
+      max_cart_quantity: Number($('s-maxqty').value),
+      cart_timeout_minutes: Number($('s-timeout').value),
+      fallback_escalation_message: $('s-fallback').value,
+      custom_business_rules: $('s-rules').value,
+      announcements: $('s-announcements').value,
+      cancellation_policy: $('s-cancel').value,
+      refund_policy: $('s-refund').value,
+      privacy_notice: $('s-privacy').value,
+      support_instructions: $('s-support').value,
+    })});
+    msg('Settings saved. Chatbot will use updated persona/knowledge on next message.');
+  } catch (err) { msg(err.message); }
+});
+
+async function loadDiagnostics() {
+  try {
+    const d = await api('/api/admin/diagnostics');
+    const rows = Object.entries(d).map(([k, v]) => [k, typeof v === 'object' ? JSON.stringify(v) : v]);
+    $('diagnostics').replaceChildren(table(['Metric', 'Value'], rows));
+  } catch (e) { msg(e.message); }
+}
+$('diagnostics-refresh').addEventListener('click', loadDiagnostics);
+
 (async () => { try { const me = await api('/api/admin/me'); $('who').textContent = me.email; $('login-section').hidden = true; $('app').hidden = false; loadTab('overview'); } catch (_) { showLogin(); } })();
 </script>
 </body>

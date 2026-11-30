@@ -3,12 +3,21 @@
 from __future__ import annotations
 
 import logging
+import time
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from sqlalchemy import func, or_, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from backend.app.admin.service import audit
+from backend.app.admin.authoring import (
+    draft_buzzword,
+    draft_faq,
+    draft_knowledge,
+    draft_product,
+)
+from backend.app.admin.media import save_image
+from backend.app.admin.service import audit, bump_knowledge_version
 from backend.app.ai.cag import shop_knowledge_cache
 from backend.app.catalog.service import get_business, get_business_settings, validate_image_url
 from backend.app.config import Settings, get_settings
@@ -16,11 +25,14 @@ from backend.app.db.models.catalog import Product, ProductVariant
 from backend.app.db.models.commerce import Order, OrderItem
 from backend.app.db.models.conversation import Conversation, Message
 from backend.app.db.models.customer import FAQ, BuzzwordAlias, Customer, KnowledgeArticle
+from backend.app.db.models.knowledge import KnowledgeGap
 from backend.app.db.models.platform import AdminUser, AuditLog
 from backend.app.db.session import get_db
 from backend.app.errors import AppError, InvalidInput, NotFound
+from backend.app.knowledge.gaps import list_gaps, set_resolved
 from backend.app.orders.service import ORDER_TRANSITIONS, update_order_status
 from backend.app.schemas.admin import (
+    AssistPrompt,
     BusinessUpdate,
     BuzzwordCreate,
     BuzzwordUpdate,
@@ -28,8 +40,10 @@ from backend.app.schemas.admin import (
     FAQCreate,
     FAQUpdate,
     HandoffUpdate,
+    ImageUploadRequest,
     KnowledgeArticleCreate,
     KnowledgeArticleUpdate,
+    KnowledgeGapResolve,
     LoginRequest,
     OrderStatusUpdate,
     ProductCreate,
@@ -55,6 +69,26 @@ def _paginate(skip: int = 0, limit: int = 20) -> tuple[int, int]:
     return max(0, min(skip, 100_000)), max(1, min(limit, 100))
 
 
+def _product_names(db: Session, business_id: str) -> list[str]:
+    return list(
+        db.scalars(select(Product.name).where(Product.business_id == business_id)).all()
+    )
+
+
+def _variant_out(v: ProductVariant) -> dict:
+    return {
+        "id": v.id,
+        "name": v.name,
+        "size_label": v.size_label,
+        "pack_quantity": v.pack_quantity,
+        "price_minor": v.price_minor,
+        "currency": v.currency,
+        "stock_quantity": v.stock_quantity,
+        "track_stock": v.track_stock,
+        "active": v.active,
+    }
+
+
 def _product_out(p: Product) -> dict:
     return {
         "id": p.id,
@@ -66,19 +100,7 @@ def _product_out(p: Product) -> dict:
         "allergens": p.allergens,
         "dietary": p.dietary,
         "image_url": p.image_url,
-        "variants": [
-            {
-                "id": v.id,
-                "name": v.name,
-                "size_label": v.size_label,
-                "price_minor": v.price_minor,
-                "currency": v.currency,
-                "stock_quantity": v.stock_quantity,
-                "track_stock": v.track_stock,
-                "active": v.active,
-            }
-            for v in p.variants
-        ],
+        "variants": [_variant_out(v) for v in p.variants],
     }
 
 
@@ -157,6 +179,9 @@ def me(admin: AdminUser = Depends(require_admin)) -> dict:
 
 @router.get("/overview")
 def overview(db: Session = Depends(get_db), _admin: AdminUser = Depends(require_admin)) -> dict:
+    business = get_business(db)
+    assert business is not None
+    setting = get_business_settings(db, business.id)
     counts: dict[str, int] = {
         str(status): int(count)
         for status, count in db.execute(
@@ -167,6 +192,13 @@ def overview(db: Session = Depends(get_db), _admin: AdminUser = Depends(require_
         "orders_by_status": counts,
         "total_orders": db.scalar(select(func.count()).select_from(Order)) or 0,
         "customers": db.scalar(select(func.count()).select_from(Customer)) or 0,
+        "products": db.scalar(
+            select(func.count()).select_from(Product).where(Product.business_id == business.id)
+        )
+        or 0,
+        "knowledge_version": int(business.knowledge_version or 0),
+        "accepting_orders": setting.accepting_orders,
+        "cache_version": shop_knowledge_cache.version,
         "active_conversations": db.scalar(
             select(func.count()).select_from(Conversation).where(Conversation.status == "ACTIVE")
         )
@@ -188,12 +220,28 @@ def overview(db: Session = Depends(get_db), _admin: AdminUser = Depends(require_
 def list_products_admin(
     skip: int = 0,
     limit: int = 20,
+    search: str | None = None,
+    active: bool | None = None,
     db: Session = Depends(get_db),
     _admin: AdminUser = Depends(require_admin),
 ) -> dict:
     skip, limit = _paginate(skip, limit)
-    total = db.scalar(select(func.count()).select_from(Product)) or 0
-    products = db.scalars(select(Product).order_by(Product.name).offset(skip).limit(limit)).all()
+    business = get_business(db)
+    assert business is not None
+    stmt = select(Product).where(Product.business_id == business.id)
+    if search:
+        like = f"%{search.strip()}%"
+        stmt = stmt.where(
+            or_(
+                Product.name.ilike(like),
+                Product.description.ilike(like),
+                Product.category.ilike(like),
+            )
+        )
+    if active is not None:
+        stmt = stmt.where(Product.active.is_(active))
+    total = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
+    products = db.scalars(stmt.order_by(Product.name).offset(skip).limit(limit)).all()
     return {"total": total, "items": [_product_out(p) for p in products]}
 
 
@@ -206,27 +254,40 @@ def create_product(
 ) -> dict:
     business = get_business(db)
     assert business is not None
+    name = payload.name.strip()
     if db.scalar(
-        select(Product).where(Product.business_id == business.id, Product.name == payload.name)
+        select(Product).where(
+            Product.business_id == business.id, func.lower(Product.name) == name.lower()
+        )
     ):
         raise InvalidInput("A product with that name already exists")
+    variant_names = [variant.name.strip().lower() for variant in payload.variants]
+    if len(set(variant_names)) != len(variant_names):
+        raise InvalidInput("Variant names must be unique within a product")
+    data = payload.model_dump(exclude={"variants", "image_url"})
+    data["name"] = name
     product = Product(
         business_id=business.id,
-        **payload.model_dump(exclude={"variants"}),
+        **data,
         image_url=validate_image_url(payload.image_url),
     )
     db.add(product)
     db.flush()
     for variant in payload.variants:
         db.add(ProductVariant(product_id=product.id, **variant.model_dump()))
-    audit(
-        db,
-        admin,
-        "product_created",
-        target_type="product",
-        target_id=product.id,
-        metadata={"name": product.name},
-    )
+    bump_knowledge_version(db, business.id)
+    try:
+        audit(
+            db,
+            admin,
+            "product_created",
+            target_type="product",
+            target_id=product.id,
+            metadata={"name": product.name},
+        )
+    except IntegrityError as exc:
+        db.rollback()
+        raise InvalidInput("A product or variant with that name already exists") from exc
     db.refresh(product)
     shop_knowledge_cache.invalidate(product.business_id)
     return _product_out(product)
@@ -244,17 +305,63 @@ def update_product(
     if product is None:
         raise NotFound("Product not found")
     updates = payload.model_dump(exclude_unset=True)
+    if "name" in updates and updates["name"] is not None:
+        updates["name"] = str(updates["name"]).strip()
+        duplicate = db.scalar(
+            select(Product).where(
+                Product.business_id == product.business_id,
+                func.lower(Product.name) == updates["name"].lower(),
+                Product.id != product.id,
+            )
+        )
+        if duplicate is not None:
+            raise InvalidInput("A product with that name already exists")
     if "image_url" in updates:
         updates["image_url"] = validate_image_url(updates["image_url"])
     for key, value in updates.items():
         setattr(product, key, value)
-    audit(
-        db, admin, "product_updated", target_type="product", target_id=product.id, metadata=updates
-    )
-    db.commit()
+    bump_knowledge_version(db, product.business_id)
+    try:
+        audit(
+            db,
+            admin,
+            "product_updated",
+            target_type="product",
+            target_id=product.id,
+            metadata=updates,
+        )
+    except IntegrityError as exc:
+        db.rollback()
+        raise InvalidInput("A product with that name already exists") from exc
     db.refresh(product)
     shop_knowledge_cache.invalidate(product.business_id)
     return _product_out(product)
+
+
+@router.delete("/products/{product_id}")
+def deactivate_product(
+    product_id: str,
+    db: Session = Depends(get_db),
+    admin: AdminUser = Depends(require_admin),
+    _csrf=Depends(require_csrf),
+) -> dict:
+    product = db.get(Product, product_id)
+    if product is None:
+        raise NotFound("Product not found")
+    product.active = False
+    for variant in product.variants:
+        variant.active = False
+    bump_knowledge_version(db, product.business_id)
+    audit(
+        db,
+        admin,
+        "product_deactivated",
+        target_type="product",
+        target_id=product.id,
+        metadata={"name": product.name},
+    )
+    shop_knowledge_cache.invalidate(product.business_id)
+    return {"status": "deactivated"}
 
 
 @router.post("/products/{product_id}/variants", status_code=201)
@@ -268,17 +375,27 @@ def create_variant(
     product = db.get(Product, product_id)
     if product is None:
         raise NotFound("Product not found")
-    variant = ProductVariant(product_id=product.id, **payload.model_dump())
+    if db.scalar(
+        select(ProductVariant).where(
+            ProductVariant.product_id == product.id,
+            func.lower(ProductVariant.name) == payload.name.strip().lower(),
+        )
+    ):
+        raise InvalidInput("A variant with that name already exists")
+    variant = ProductVariant(
+        product_id=product.id,
+        **payload.model_dump(exclude={"name"}),
+        name=payload.name.strip(),
+    )
     db.add(variant)
-    audit(db, admin, "variant_created", target_type="variant", target_id=variant.id)
-    db.commit()
+    bump_knowledge_version(db, product.business_id)
+    try:
+        audit(db, admin, "variant_created", target_type="variant", target_id=variant.id)
+    except IntegrityError as exc:
+        db.rollback()
+        raise InvalidInput("A variant with that name already exists") from exc
     shop_knowledge_cache.invalidate(product.business_id)
-    return {
-        "id": variant.id,
-        "name": variant.name,
-        "price_minor": variant.price_minor,
-        "active": variant.active,
-    }
+    return _variant_out(variant)
 
 
 @router.patch("/variants/{variant_id}")
@@ -293,22 +410,58 @@ def update_variant(
     if variant is None:
         raise NotFound("Variant not found")
     updates = payload.model_dump(exclude_unset=True)
+    if "name" in updates and updates["name"] is not None:
+        updates["name"] = str(updates["name"]).strip()
+        duplicate = db.scalar(
+            select(ProductVariant).where(
+                ProductVariant.product_id == variant.product_id,
+                func.lower(ProductVariant.name) == updates["name"].lower(),
+                ProductVariant.id != variant.id,
+            )
+        )
+        if duplicate is not None:
+            raise InvalidInput("A variant with that name already exists")
     for key, value in updates.items():
         setattr(variant, key, value)
-    audit(
-        db, admin, "variant_updated", target_type="variant", target_id=variant.id, metadata=updates
-    )
-    db.commit()
-    db.refresh(variant)
     product = db.get(Product, variant.product_id)
+    if product is not None:
+        bump_knowledge_version(db, product.business_id)
+    try:
+        audit(
+            db,
+            admin,
+            "variant_updated",
+            target_type="variant",
+            target_id=variant.id,
+            metadata=updates,
+        )
+    except IntegrityError as exc:
+        db.rollback()
+        raise InvalidInput("A variant with that name already exists") from exc
+    db.refresh(variant)
     if product:
         shop_knowledge_cache.invalidate(product.business_id)
-    return {
-        "id": variant.id,
-        "name": variant.name,
-        "price_minor": variant.price_minor,
-        "active": variant.active,
-    }
+    return _variant_out(variant)
+
+
+@router.delete("/variants/{variant_id}")
+def deactivate_variant(
+    variant_id: str,
+    db: Session = Depends(get_db),
+    admin: AdminUser = Depends(require_admin),
+    _csrf=Depends(require_csrf),
+) -> dict:
+    variant = db.get(ProductVariant, variant_id)
+    if variant is None:
+        raise NotFound("Variant not found")
+    variant.active = False
+    product = db.get(Product, variant.product_id)
+    if product is not None:
+        bump_knowledge_version(db, product.business_id)
+    audit(db, admin, "variant_deactivated", target_type="variant", target_id=variant.id)
+    if product:
+        shop_knowledge_cache.invalidate(product.business_id)
+    return {"status": "deactivated"}
 
 
 @router.get("/orders")
@@ -563,6 +716,8 @@ def get_settings_admin(
             "response_detail_level": setting.response_detail_level,
             "fallback_escalation_message": setting.fallback_escalation_message,
             "custom_business_rules": setting.custom_business_rules,
+            "accepting_orders": setting.accepting_orders,
+            "pause_message": setting.pause_message,
         },
     }
 
@@ -579,6 +734,7 @@ def patch_business(
     updates = payload.model_dump(exclude_unset=True)
     for key, value in updates.items():
         setattr(business, key, value)
+    bump_knowledge_version(db, business.id)
     audit(
         db,
         admin,
@@ -587,9 +743,8 @@ def patch_business(
         target_id=business.id,
         metadata=updates,
     )
-    db.commit()
     shop_knowledge_cache.invalidate(business.id)
-    return {"status": "ok"}
+    return {"status": "ok", "knowledge_version": int(business.knowledge_version or 0)}
 
 
 @router.patch("/settings")
@@ -603,8 +758,11 @@ def patch_settings(
     assert business is not None
     setting = get_business_settings(db, business.id)
     updates = payload.model_dump(exclude_unset=True)
+    if "currency" in updates and updates["currency"]:
+        updates["currency"] = str(updates["currency"]).strip().upper()
     for key, value in updates.items():
         setattr(setting, key, value)
+    bump_knowledge_version(db, business.id)
     audit(
         db,
         admin,
@@ -613,9 +771,8 @@ def patch_settings(
         target_id=setting.id,
         metadata=updates,
     )
-    db.commit()
     shop_knowledge_cache.invalidate(business.id)
-    return {"status": "ok"}
+    return {"status": "ok", "knowledge_version": int(business.knowledge_version or 0)}
 
 
 @router.get("/faqs")
@@ -652,10 +809,21 @@ def create_faq(
 ) -> dict:
     business = get_business(db)
     assert business is not None
-    faq = FAQ(business_id=business.id, **payload.model_dump())
+    if db.scalar(
+        select(FAQ).where(
+            FAQ.business_id == business.id,
+            func.lower(FAQ.question) == payload.question.strip().lower(),
+        )
+    ):
+        raise InvalidInput("An FAQ with that question already exists")
+    faq = FAQ(
+        business_id=business.id,
+        **payload.model_dump(exclude={"question"}),
+        question=payload.question.strip(),
+    )
     db.add(faq)
+    bump_knowledge_version(db, business.id)
     audit(db, admin, "faq_created", target_type="faq", target_id=faq.id)
-    db.commit()
     shop_knowledge_cache.invalidate(business.id)
     return {"id": faq.id, "question": faq.question}
 
@@ -672,10 +840,21 @@ def update_faq(
     if faq is None:
         raise NotFound("FAQ not found")
     updates = payload.model_dump(exclude_unset=True)
+    if "question" in updates and updates["question"] is not None:
+        updates["question"] = str(updates["question"]).strip()
+        duplicate = db.scalar(
+            select(FAQ).where(
+                FAQ.business_id == faq.business_id,
+                func.lower(FAQ.question) == updates["question"].lower(),
+                FAQ.id != faq.id,
+            )
+        )
+        if duplicate is not None:
+            raise InvalidInput("An FAQ with that question already exists")
     for k, v in updates.items():
         setattr(faq, k, v)
+    bump_knowledge_version(db, faq.business_id)
     audit(db, admin, "faq_updated", target_type="faq", target_id=faq.id, metadata=updates)
-    db.commit()
     shop_knowledge_cache.invalidate(faq.business_id)
     return {"id": faq.id, "question": faq.question}
 
@@ -692,8 +871,8 @@ def delete_faq(
         raise NotFound("FAQ not found")
     business_id = faq.business_id
     db.delete(faq)
+    bump_knowledge_version(db, business_id)
     audit(db, admin, "faq_deleted", target_type="faq", target_id=faq_id)
-    db.commit()
     shop_knowledge_cache.invalidate(business_id)
     return {"status": "deleted"}
 
@@ -734,10 +913,21 @@ def create_knowledge(
 ) -> dict:
     business = get_business(db)
     assert business is not None
-    row = KnowledgeArticle(business_id=business.id, **payload.model_dump())
+    if db.scalar(
+        select(KnowledgeArticle).where(
+            KnowledgeArticle.business_id == business.id,
+            func.lower(KnowledgeArticle.title) == payload.title.strip().lower(),
+        )
+    ):
+        raise InvalidInput("A knowledge article with that title already exists")
+    row = KnowledgeArticle(
+        business_id=business.id,
+        **payload.model_dump(exclude={"title"}),
+        title=payload.title.strip(),
+    )
     db.add(row)
+    bump_knowledge_version(db, business.id)
     audit(db, admin, "knowledge_created", target_type="knowledge_article", target_id=row.id)
-    db.commit()
     shop_knowledge_cache.invalidate(business.id)
     return {"id": row.id, "title": row.title}
 
@@ -753,10 +943,22 @@ def update_knowledge(
     row = db.get(KnowledgeArticle, article_id)
     if row is None:
         raise NotFound("Knowledge article not found")
-    for k, v in payload.model_dump(exclude_unset=True).items():
+    updates = payload.model_dump(exclude_unset=True)
+    if "title" in updates and updates["title"] is not None:
+        updates["title"] = str(updates["title"]).strip()
+        duplicate = db.scalar(
+            select(KnowledgeArticle).where(
+                KnowledgeArticle.business_id == row.business_id,
+                func.lower(KnowledgeArticle.title) == updates["title"].lower(),
+                KnowledgeArticle.id != row.id,
+            )
+        )
+        if duplicate is not None:
+            raise InvalidInput("A knowledge article with that title already exists")
+    for k, v in updates.items():
         setattr(row, k, v)
+    bump_knowledge_version(db, row.business_id)
     audit(db, admin, "knowledge_updated", target_type="knowledge_article", target_id=row.id)
-    db.commit()
     shop_knowledge_cache.invalidate(row.business_id)
     return {"id": row.id, "title": row.title}
 
@@ -773,8 +975,8 @@ def delete_knowledge(
         raise NotFound("Knowledge article not found")
     bid = row.business_id
     db.delete(row)
+    bump_knowledge_version(db, bid)
     audit(db, admin, "knowledge_deleted", target_type="knowledge_article", target_id=article_id)
-    db.commit()
     shop_knowledge_cache.invalidate(bid)
     return {"status": "deleted"}
 
@@ -816,10 +1018,21 @@ def create_buzzword(
 ) -> dict:
     business = get_business(db)
     assert business is not None
-    row = BuzzwordAlias(business_id=business.id, **payload.model_dump())
+    if db.scalar(
+        select(BuzzwordAlias).where(
+            BuzzwordAlias.business_id == business.id,
+            func.lower(BuzzwordAlias.trigger_phrase) == payload.trigger_phrase.strip().lower(),
+        )
+    ):
+        raise InvalidInput("A buzzword with that trigger already exists")
+    row = BuzzwordAlias(
+        business_id=business.id,
+        **payload.model_dump(exclude={"trigger_phrase"}),
+        trigger_phrase=payload.trigger_phrase.strip(),
+    )
     db.add(row)
+    bump_knowledge_version(db, business.id)
     audit(db, admin, "buzzword_created", target_type="buzzword", target_id=row.id)
-    db.commit()
     shop_knowledge_cache.invalidate(business.id)
     return {"id": row.id, "trigger_phrase": row.trigger_phrase}
 
@@ -835,10 +1048,23 @@ def update_buzzword(
     row = db.get(BuzzwordAlias, buzzword_id)
     if row is None:
         raise NotFound("Buzzword not found")
-    for k, v in payload.model_dump(exclude_unset=True).items():
+    updates = payload.model_dump(exclude_unset=True)
+    if "trigger_phrase" in updates and updates["trigger_phrase"] is not None:
+        updates["trigger_phrase"] = str(updates["trigger_phrase"]).strip()
+        duplicate = db.scalar(
+            select(BuzzwordAlias).where(
+                BuzzwordAlias.business_id == row.business_id,
+                func.lower(BuzzwordAlias.trigger_phrase)
+                == updates["trigger_phrase"].lower(),
+                BuzzwordAlias.id != row.id,
+            )
+        )
+        if duplicate is not None:
+            raise InvalidInput("A buzzword with that trigger already exists")
+    for k, v in updates.items():
         setattr(row, k, v)
+    bump_knowledge_version(db, row.business_id)
     audit(db, admin, "buzzword_updated", target_type="buzzword", target_id=row.id)
-    db.commit()
     shop_knowledge_cache.invalidate(row.business_id)
     return {"id": row.id, "trigger_phrase": row.trigger_phrase}
 
@@ -855,10 +1081,219 @@ def delete_buzzword(
         raise NotFound("Buzzword not found")
     bid = row.business_id
     db.delete(row)
+    bump_knowledge_version(db, bid)
     audit(db, admin, "buzzword_deleted", target_type="buzzword", target_id=buzzword_id)
-    db.commit()
     shop_knowledge_cache.invalidate(bid)
     return {"status": "deleted"}
+
+
+# ----------------------- Prompt-assisted authoring -----------------------
+
+
+@router.post("/assist/product-draft")
+def assist_product_draft(
+    payload: AssistPrompt,
+    db: Session = Depends(get_db),
+    _admin: AdminUser = Depends(require_admin),
+    _csrf=Depends(require_csrf),
+) -> dict:
+    business = get_business(db)
+    assert business is not None
+    result = draft_product(payload.prompt, existing_names=_product_names(db, business.id))
+    if payload.image_url:
+        result["draft"]["image_url"] = validate_image_url(payload.image_url)
+    result["duplicate_names"] = [
+        name
+        for name in _product_names(db, business.id)
+        if name.lower() in payload.prompt.lower()
+    ]
+    return result
+
+
+@router.post("/assist/faq-draft")
+def assist_faq_draft(
+    payload: AssistPrompt,
+    _admin: AdminUser = Depends(require_admin),
+    _csrf=Depends(require_csrf),
+) -> dict:
+    return draft_faq(payload.prompt)
+
+
+@router.post("/assist/knowledge-draft")
+def assist_knowledge_draft(
+    payload: AssistPrompt,
+    _admin: AdminUser = Depends(require_admin),
+    _csrf=Depends(require_csrf),
+) -> dict:
+    return draft_knowledge(payload.prompt)
+
+
+@router.post("/assist/buzzword-draft")
+def assist_buzzword_draft(
+    payload: AssistPrompt,
+    db: Session = Depends(get_db),
+    _admin: AdminUser = Depends(require_admin),
+    _csrf=Depends(require_csrf),
+) -> dict:
+    business = get_business(db)
+    assert business is not None
+    return draft_buzzword(payload.prompt, product_names=_product_names(db, business.id))
+
+
+@router.post("/uploads/image", status_code=201)
+def upload_product_image(
+    payload: ImageUploadRequest,
+    db: Session = Depends(get_db),
+    admin: AdminUser = Depends(require_admin),
+    settings: Settings = Depends(get_settings),
+    _csrf=Depends(require_csrf),
+) -> dict:
+    business = get_business(db)
+    assert business is not None
+    result = save_image(
+        media_root=settings.media_root,
+        business_id=business.id,
+        filename=payload.filename,
+        content_type=payload.content_type,
+        data_base64=payload.data_base64,
+        max_bytes=settings.admin_upload_max_bytes,
+    )
+    audit(
+        db,
+        admin,
+        "image_uploaded",
+        target_type="business",
+        target_id=business.id,
+        metadata={"filename": result["filename"], "size_bytes": result["size_bytes"]},
+    )
+    return result
+
+
+@router.get("/diagnostics")
+def diagnostics(
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+    _admin: AdminUser = Depends(require_admin),
+) -> dict:
+    business = get_business(db)
+    assert business is not None
+    setting = get_business_settings(db, business.id)
+    snapshot = shop_knowledge_cache.get(db, business.id)
+    return {
+        "app_env": settings.app_env,
+        "whatsapp_mode": settings.whatsapp_mode,
+        "ai_provider": settings.ai_provider,
+        "database": db.get_bind().dialect.name,
+        "accepting_orders": setting.accepting_orders,
+        "knowledge_version": int(business.knowledge_version or 0),
+        "cache_version": snapshot.version,
+        "cache_age_seconds": round(time.monotonic() - snapshot.built_at, 1),
+        "catalog_products": len({p["product_id"] for p in snapshot.product_index}),
+        "catalog_variants": len(snapshot.product_index),
+        "faqs": len(snapshot.faq_index),
+        "knowledge_articles": len(snapshot.knowledge_index),
+        "buzzwords": len(snapshot.buzzword_index),
+        "pending_handoffs": db.scalar(
+            select(func.count())
+            .select_from(Conversation)
+            .where(Conversation.handoff_status == "PENDING")
+        )
+        or 0,
+        "media_root": settings.media_root,
+        "upload_limit_bytes": settings.admin_upload_max_bytes,
+    }
+
+
+# ----------------------- Knowledge gaps -----------------------
+
+
+@router.get("/knowledge-gaps")
+def list_knowledge_gaps(
+    include_resolved: bool = False,
+    limit: int = 50,
+    db: Session = Depends(get_db),
+    _admin: AdminUser = Depends(require_admin),
+) -> dict:
+    business = get_business(db)
+    assert business is not None
+    rows = list_gaps(
+        db,
+        business.id,
+        include_resolved=include_resolved,
+        limit=limit,
+    )
+    return {
+        "items": [
+            {
+                "id": row.id,
+                "question": row.question,
+                "occurrences": row.occurrences,
+                "resolved": row.resolved,
+                "first_asked_at": row.first_asked_at.isoformat(),
+                "last_asked_at": row.last_asked_at.isoformat(),
+            }
+            for row in rows
+        ]
+    }
+
+
+@router.patch("/knowledge-gaps/{gap_id}")
+def resolve_knowledge_gap(
+    gap_id: str,
+    payload: KnowledgeGapResolve,
+    db: Session = Depends(get_db),
+    admin: AdminUser = Depends(require_admin),
+    _csrf=Depends(require_csrf),
+) -> dict:
+    gap = db.get(KnowledgeGap, gap_id)
+    if gap is None:
+        raise NotFound("Knowledge gap not found")
+    business = get_business(db)
+    assert business is not None
+    if gap.business_id != business.id:
+        raise NotFound("Knowledge gap not found")
+    created_faq_id: str | None = None
+    if payload.answer:
+        question = gap.question.strip()
+        existing = db.scalar(
+            select(FAQ).where(
+                FAQ.business_id == business.id,
+                func.lower(FAQ.question) == question.lower(),
+            )
+        )
+        if existing is not None:
+            existing.answer = payload.answer.strip()
+            existing.active = True
+            created_faq_id = existing.id
+        else:
+            faq = FAQ(
+                business_id=business.id,
+                question=question,
+                answer=payload.answer.strip(),
+                category=payload.category,
+                keywords="",
+                active=True,
+            )
+            db.add(faq)
+            db.flush()
+            created_faq_id = faq.id
+        bump_knowledge_version(db, business.id)
+        shop_knowledge_cache.invalidate(business.id)
+    set_resolved(db, gap, payload.resolved)
+    audit(
+        db,
+        admin,
+        "knowledge_gap_resolved" if payload.resolved else "knowledge_gap_reopened",
+        target_type="knowledge_gap",
+        target_id=gap.id,
+        metadata={"faq_id": created_faq_id, "occurrences": gap.occurrences},
+    )
+    return {
+        "id": gap.id,
+        "resolved": gap.resolved,
+        "faq_id": created_faq_id,
+        "knowledge_version": int(business.knowledge_version or 0),
+    }
 
 
 @router.get("/audit")

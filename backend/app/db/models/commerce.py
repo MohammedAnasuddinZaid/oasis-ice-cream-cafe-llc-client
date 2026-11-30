@@ -7,7 +7,16 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import JSON, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import (
+    JSON,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from backend.app.db.base import Base, TimestampMixin, UUIDPrimaryKeyMixin
@@ -58,6 +67,9 @@ class Checkout(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     """A pending, explicitly-confirmed checkout with idempotency protection."""
 
     __tablename__ = "checkouts"
+    __table_args__ = (
+        Index("ix_checkouts_customer_status_created", "customer_id", "status", "created_at"),
+    )
 
     business_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
     customer_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
@@ -84,6 +96,10 @@ class Checkout(UUIDPrimaryKeyMixin, TimestampMixin, Base):
 
 class Order(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __tablename__ = "orders"
+    __table_args__ = (
+        Index("ix_orders_business_status_created", "business_id", "status", "created_at"),
+        Index("ix_orders_customer_confirmed", "customer_id", "confirmed_at"),
+    )
 
     order_number: Mapped[str] = mapped_column(String(40), nullable=False, unique=True, index=True)
     business_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)

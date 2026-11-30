@@ -127,10 +127,12 @@ def product_summary(product: Product, variants: list[ProductVariant], currency: 
 
 
 def validate_image_url(
-    url: str | None, *, allowed_prefixes: tuple[str, ...] = ("https://",)
+    url: str | None, *, allowed_prefixes: tuple[str, ...] = ("https://", "/media/")
 ) -> str | None:
     if url is None or url == "":
         return None
     if not url.startswith(allowed_prefixes):
-        raise InvalidInput("Image URLs must use https")
+        raise InvalidInput("Image URLs must use https or be uploaded through the dashboard")
+    if "/../" in url or url.endswith("/.."):
+        raise InvalidInput("Image URL contains an invalid path")
     return url
