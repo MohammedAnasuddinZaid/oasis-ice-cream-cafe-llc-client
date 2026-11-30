@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from typing import Any
 
 from backend.app.ai.nlu import rule_decide
 from backend.app.ai.prompts import SYSTEM_PROMPT, user_prompt
@@ -23,9 +24,15 @@ class AgentOrchestrator:
         self.business_ai_enabled = business_ai_enabled
 
     def decide(
-        self, text: str, state: str, product_names: list[str] | None = None
+        self,
+        text: str,
+        state: str,
+        product_names: list[str] | None = None,
+        *,
+        context: dict[str, Any] | None = None,
+        knowledge: str = "",
     ) -> AgentDecision:
-        fallback = rule_decide(text, state, product_names)
+        fallback = rule_decide(text, state, product_names, context=context)
         if (
             not self.settings.ai_enabled
             or not self.business_ai_enabled
@@ -36,7 +43,7 @@ class AgentOrchestrator:
         try:
             decision = self.provider.generate_decision(
                 system_prompt=SYSTEM_PROMPT,
-                user_prompt=user_prompt(text, state, allowed),
+                user_prompt=user_prompt(text, state, allowed, context=context, knowledge=knowledge),
                 tools=[TOOLS[name].schema() for name in allowed],
                 model=self.settings.ai_model,
                 timeout_seconds=self.settings.ai_request_timeout_seconds,

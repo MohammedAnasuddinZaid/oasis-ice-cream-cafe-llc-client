@@ -22,6 +22,35 @@ Production-oriented WhatsApp ice cream ordering agent built with the official **
   - SQLite for local dev/tests; PostgreSQL-ready via `DATABASE_URL`.
   - Seed data, CLI, Dockerfile, docker-compose, GitHub Actions CI, docs.
 
+## Correct startup (Windows / PowerShell)
+
+This is a **Python/FastAPI** project. There is **no `package.json`, no Node.js frontend, and no npm build**. Commands like `npm run dev` / `npm run build` fail at repo root because npm is not used here; use the Python commands below.
+
+### Prerequisites
+- Python 3.11+ (3.12 recommended). The repo was verified with Python 3.14 in `.venv`.
+- Git.
+
+### Install and run (no credentials required)
+
+```powershell
+# from repo root
+py -3.12 -m venv .venv                # or use an existing compatible Python
+.\.venv\Scripts\python.exe -m pip install -e ".[dev]"
+Copy-Item .env.example .env           # mock mode defaults; no secrets needed
+.\.venv\Scripts\python.exe -m alembic upgrade head
+.\.venv\Scripts\python.exe -m backend.app.cli seed
+.\.venv\Scripts\python.exe -m uvicorn backend.app.main:app --reload --host 127.0.0.1 --port 8000
+```
+
+### Local URLs
+- API: `http://127.0.0.1:8000/`
+- Health (liveness alias): `http://127.0.0.1:8000/health`
+- Liveness: `http://127.0.0.1:8000/health/live`
+- Readiness (DB check, returns 503 if unavailable): `http://127.0.0.1:8000/health/ready`
+- OpenAPI docs: `http://127.0.0.1:8000/docs`
+- ReDoc: `http://127.0.0.1:8000/redoc`
+- Admin dashboard: `http://127.0.0.1:8000/admin`
+
 ## Quickstart (no credentials)
 
 ```powershell
@@ -119,9 +148,9 @@ docs/                # assumptions, architecture, setup, ops, handover
 
 | Area | Status | Notes |
 |---|---|---|
-| Ruff lint | Passed locally | `python -m ruff check .` |
-| Mypy type check | Passed locally | `python -m mypy backend` |
-| Pytest suite | Passed locally | 11 tests: webhook verification/signature/dedup, catalog, delivery, cart, orders idempotency, conversation flow, admin bootstrap/login/CSRF/product update |
+| Ruff lint | Passed locally | `.\.venv\Scripts\python.exe -m ruff check .` |
+| Mypy type check | Passed locally | `.\.venv\Scripts\python.exe -m mypy backend` |
+| Pytest suite | Passed locally | Includes webhook verification/signature, mock inbound, catalog, delivery, cart, orders idempotency, conversation flow, admin bootstrap/login/CSRF/product update, and health endpoints. |
 | Alembic migration | Generated and applied locally | Initial revision `0a6a1ff5bf1d`; `alembic upgrade head` on SQLite |
 | Local demo | Passed locally | `python -m backend.app.cli demo` completed full order flow with persisted/idempotent order |
 | Mock HTTP inbound | Covered by tests/demo | No real WhatsApp API calls |

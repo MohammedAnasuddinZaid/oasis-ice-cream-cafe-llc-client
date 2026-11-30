@@ -9,21 +9,27 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from backend.app.admin.service import audit
+from backend.app.ai.cag import shop_knowledge_cache
 from backend.app.catalog.service import get_business, get_business_settings, validate_image_url
 from backend.app.config import Settings, get_settings
 from backend.app.db.models.catalog import Product, ProductVariant
 from backend.app.db.models.commerce import Order, OrderItem
 from backend.app.db.models.conversation import Conversation, Message
-from backend.app.db.models.customer import FAQ, Customer
+from backend.app.db.models.customer import FAQ, BuzzwordAlias, Customer, KnowledgeArticle
 from backend.app.db.models.platform import AdminUser, AuditLog
 from backend.app.db.session import get_db
 from backend.app.errors import AppError, InvalidInput, NotFound
 from backend.app.orders.service import ORDER_TRANSITIONS, update_order_status
 from backend.app.schemas.admin import (
     BusinessUpdate,
+    BuzzwordCreate,
+    BuzzwordUpdate,
     CustomerUpdate,
     FAQCreate,
+    FAQUpdate,
     HandoffUpdate,
+    KnowledgeArticleCreate,
+    KnowledgeArticleUpdate,
     LoginRequest,
     OrderStatusUpdate,
     ProductCreate,
@@ -222,6 +228,7 @@ def create_product(
         metadata={"name": product.name},
     )
     db.refresh(product)
+    shop_knowledge_cache.invalidate(product.business_id)
     return _product_out(product)
 
 
@@ -246,6 +253,7 @@ def update_product(
     )
     db.commit()
     db.refresh(product)
+    shop_knowledge_cache.invalidate(product.business_id)
     return _product_out(product)
 
 
@@ -264,6 +272,7 @@ def create_variant(
     db.add(variant)
     audit(db, admin, "variant_created", target_type="variant", target_id=variant.id)
     db.commit()
+    shop_knowledge_cache.invalidate(product.business_id)
     return {
         "id": variant.id,
         "name": variant.name,
@@ -291,6 +300,9 @@ def update_variant(
     )
     db.commit()
     db.refresh(variant)
+    product = db.get(Product, variant.product_id)
+    if product:
+        shop_knowledge_cache.invalidate(product.business_id)
     return {
         "id": variant.id,
         "name": variant.name,
@@ -546,6 +558,11 @@ def get_settings_admin(
             "ai_enabled": setting.ai_enabled,
             "max_cart_quantity": setting.max_cart_quantity,
             "cart_timeout_minutes": setting.cart_timeout_minutes,
+            "bot_name": setting.bot_name,
+            "brand_voice": setting.brand_voice,
+            "response_detail_level": setting.response_detail_level,
+            "fallback_escalation_message": setting.fallback_escalation_message,
+            "custom_business_rules": setting.custom_business_rules,
         },
     }
 
@@ -571,6 +588,7 @@ def patch_business(
         metadata=updates,
     )
     db.commit()
+    shop_knowledge_cache.invalidate(business.id)
     return {"status": "ok"}
 
 
@@ -596,6 +614,7 @@ def patch_settings(
         metadata=updates,
     )
     db.commit()
+    shop_knowledge_cache.invalidate(business.id)
     return {"status": "ok"}
 
 
@@ -637,6 +656,27 @@ def create_faq(
     db.add(faq)
     audit(db, admin, "faq_created", target_type="faq", target_id=faq.id)
     db.commit()
+    shop_knowledge_cache.invalidate(business.id)
+    return {"id": faq.id, "question": faq.question}
+
+
+@router.patch("/faqs/{faq_id}")
+def update_faq(
+    faq_id: str,
+    payload: FAQUpdate,
+    db: Session = Depends(get_db),
+    admin: AdminUser = Depends(require_admin),
+    _csrf=Depends(require_csrf),
+) -> dict:
+    faq = db.get(FAQ, faq_id)
+    if faq is None:
+        raise NotFound("FAQ not found")
+    updates = payload.model_dump(exclude_unset=True)
+    for k, v in updates.items():
+        setattr(faq, k, v)
+    audit(db, admin, "faq_updated", target_type="faq", target_id=faq.id, metadata=updates)
+    db.commit()
+    shop_knowledge_cache.invalidate(faq.business_id)
     return {"id": faq.id, "question": faq.question}
 
 
@@ -650,9 +690,174 @@ def delete_faq(
     faq = db.get(FAQ, faq_id)
     if faq is None:
         raise NotFound("FAQ not found")
+    business_id = faq.business_id
     db.delete(faq)
     audit(db, admin, "faq_deleted", target_type="faq", target_id=faq_id)
     db.commit()
+    shop_knowledge_cache.invalidate(business_id)
+    return {"status": "deleted"}
+
+
+# ----------------------- Knowledge Articles -----------------------
+
+
+@router.get("/knowledge")
+def list_knowledge(db: Session = Depends(get_db), _admin: AdminUser = Depends(require_admin)) -> dict:
+    business = get_business(db)
+    assert business is not None
+    rows = db.scalars(
+        select(KnowledgeArticle)
+        .where(KnowledgeArticle.business_id == business.id)
+        .order_by(KnowledgeArticle.title)
+    ).all()
+    return {
+        "items": [
+            {
+                "id": r.id,
+                "title": r.title,
+                "category": r.category,
+                "content": r.content,
+                "keywords": r.keywords,
+                "active": r.active,
+            }
+            for r in rows
+        ]
+    }
+
+
+@router.post("/knowledge", status_code=201)
+def create_knowledge(
+    payload: KnowledgeArticleCreate,
+    db: Session = Depends(get_db),
+    admin: AdminUser = Depends(require_admin),
+    _csrf=Depends(require_csrf),
+) -> dict:
+    business = get_business(db)
+    assert business is not None
+    row = KnowledgeArticle(business_id=business.id, **payload.model_dump())
+    db.add(row)
+    audit(db, admin, "knowledge_created", target_type="knowledge_article", target_id=row.id)
+    db.commit()
+    shop_knowledge_cache.invalidate(business.id)
+    return {"id": row.id, "title": row.title}
+
+
+@router.patch("/knowledge/{article_id}")
+def update_knowledge(
+    article_id: str,
+    payload: KnowledgeArticleUpdate,
+    db: Session = Depends(get_db),
+    admin: AdminUser = Depends(require_admin),
+    _csrf=Depends(require_csrf),
+) -> dict:
+    row = db.get(KnowledgeArticle, article_id)
+    if row is None:
+        raise NotFound("Knowledge article not found")
+    for k, v in payload.model_dump(exclude_unset=True).items():
+        setattr(row, k, v)
+    audit(db, admin, "knowledge_updated", target_type="knowledge_article", target_id=row.id)
+    db.commit()
+    shop_knowledge_cache.invalidate(row.business_id)
+    return {"id": row.id, "title": row.title}
+
+
+@router.delete("/knowledge/{article_id}")
+def delete_knowledge(
+    article_id: str,
+    db: Session = Depends(get_db),
+    admin: AdminUser = Depends(require_admin),
+    _csrf=Depends(require_csrf),
+) -> dict:
+    row = db.get(KnowledgeArticle, article_id)
+    if row is None:
+        raise NotFound("Knowledge article not found")
+    bid = row.business_id
+    db.delete(row)
+    audit(db, admin, "knowledge_deleted", target_type="knowledge_article", target_id=article_id)
+    db.commit()
+    shop_knowledge_cache.invalidate(bid)
+    return {"status": "deleted"}
+
+
+# ----------------------- Buzzwords -----------------------
+
+
+@router.get("/buzzwords")
+def list_buzzwords(db: Session = Depends(get_db), _admin: AdminUser = Depends(require_admin)) -> dict:
+    business = get_business(db)
+    assert business is not None
+    rows = db.scalars(
+        select(BuzzwordAlias)
+        .where(BuzzwordAlias.business_id == business.id)
+        .order_by(BuzzwordAlias.trigger_phrase)
+    ).all()
+    return {
+        "items": [
+            {
+                "id": r.id,
+                "trigger_phrase": r.trigger_phrase,
+                "canonical_term": r.canonical_term,
+                "target_type": r.target_type,
+                "target_id": r.target_id,
+                "notes": r.notes,
+                "active": r.active,
+            }
+            for r in rows
+        ]
+    }
+
+
+@router.post("/buzzwords", status_code=201)
+def create_buzzword(
+    payload: BuzzwordCreate,
+    db: Session = Depends(get_db),
+    admin: AdminUser = Depends(require_admin),
+    _csrf=Depends(require_csrf),
+) -> dict:
+    business = get_business(db)
+    assert business is not None
+    row = BuzzwordAlias(business_id=business.id, **payload.model_dump())
+    db.add(row)
+    audit(db, admin, "buzzword_created", target_type="buzzword", target_id=row.id)
+    db.commit()
+    shop_knowledge_cache.invalidate(business.id)
+    return {"id": row.id, "trigger_phrase": row.trigger_phrase}
+
+
+@router.patch("/buzzwords/{buzzword_id}")
+def update_buzzword(
+    buzzword_id: str,
+    payload: BuzzwordUpdate,
+    db: Session = Depends(get_db),
+    admin: AdminUser = Depends(require_admin),
+    _csrf=Depends(require_csrf),
+) -> dict:
+    row = db.get(BuzzwordAlias, buzzword_id)
+    if row is None:
+        raise NotFound("Buzzword not found")
+    for k, v in payload.model_dump(exclude_unset=True).items():
+        setattr(row, k, v)
+    audit(db, admin, "buzzword_updated", target_type="buzzword", target_id=row.id)
+    db.commit()
+    shop_knowledge_cache.invalidate(row.business_id)
+    return {"id": row.id, "trigger_phrase": row.trigger_phrase}
+
+
+@router.delete("/buzzwords/{buzzword_id}")
+def delete_buzzword(
+    buzzword_id: str,
+    db: Session = Depends(get_db),
+    admin: AdminUser = Depends(require_admin),
+    _csrf=Depends(require_csrf),
+) -> dict:
+    row = db.get(BuzzwordAlias, buzzword_id)
+    if row is None:
+        raise NotFound("Buzzword not found")
+    bid = row.business_id
+    db.delete(row)
+    audit(db, admin, "buzzword_deleted", target_type="buzzword", target_id=buzzword_id)
+    db.commit()
+    shop_knowledge_cache.invalidate(bid)
     return {"status": "deleted"}
 
 

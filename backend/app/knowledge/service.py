@@ -1,10 +1,14 @@
-"""Small, deterministic FAQ retrieval and configured company facts."""
+"""Deterministic FAQ retrieval and configured company facts.
+
+Used as a grounded fallback and by admin/agent flows. Retrieval quality is
+augmented elsewhere by CAG/RAG; this module stays local and deterministic.
+"""
 
 from __future__ import annotations
 
 import re
-from difflib import SequenceMatcher
 
+from rapidfuzz import fuzz
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -13,33 +17,8 @@ from backend.app.db.models.business import Business, BusinessSetting
 from backend.app.db.models.customer import FAQ
 
 _STOPWORDS = {
-    "the",
-    "a",
-    "an",
-    "is",
-    "are",
-    "do",
-    "you",
-    "your",
-    "what",
-    "how",
-    "where",
-    "when",
-    "i",
-    "we",
-    "can",
-    "could",
-    "would",
-    "please",
-    "tell",
-    "me",
-    "about",
-    "for",
-    "of",
-    "and",
-    "to",
-    "it",
-    "s",
+    "the", "a", "an", "is", "are", "do", "you", "your", "what", "how", "where", "when",
+    "i", "we", "can", "could", "would", "please", "tell", "me", "about", "for", "of", "and", "to", "it", "s",
 }
 
 
@@ -49,18 +28,6 @@ def _tokens(text: str) -> set[str]:
         for token in re.findall(r"[a-z0-9]+", text.lower())
         if token not in _STOPWORDS and len(token) > 1
     }
-
-
-def _score(question: str, keywords: str, answer: str, query_tokens: set[str]) -> float:
-    haystack = _tokens(question) | _tokens(keywords)
-    if not haystack:
-        return 0.0
-    overlap = len(query_tokens & haystack) / max(1, len(query_tokens))
-    ratio = SequenceMatcher(
-        None, " ".join(sorted(query_tokens)), " ".join(sorted(haystack))
-    ).ratio()
-    answer_bonus = 0.1 * len(query_tokens & _tokens(answer)) / max(1, len(query_tokens))
-    return overlap + 0.35 * ratio + answer_bonus
 
 
 def search_faq(
@@ -73,7 +40,10 @@ def search_faq(
     for faq in db.scalars(
         select(FAQ).where(FAQ.business_id == business_id, FAQ.active.is_(True))
     ).all():
-        score = _score(faq.question, faq.keywords, faq.answer, tokens)
+        hay = f"{faq.question} {faq.keywords}"
+        ratio = fuzz.token_set_ratio(question, hay) / 100.0
+        overlap = len(tokens & _tokens(hay)) / max(1, len(tokens))
+        score = max(ratio, overlap * 0.9 + ratio * 0.2)
         if best is None or score > best[0]:
             best = (score, faq.answer)
     return best[1] if best and best[0] >= threshold else None
@@ -83,7 +53,44 @@ def company_answer(business: Business, setting: BusinessSetting, question: str) 
     """Answer only from configured fields. Never invent missing facts."""
     q = question.lower()
     lines: list[str] = []
-    if any(word in q for word in ("open", "hours", "time", "closed")):
+
+    # Identity / about the assistant and shop
+    if any(
+        phrase in q
+        for phrase in (
+            "who are you",
+            "who r u",
+            "who ru",
+            "what are you",
+            "your name",
+            "what is this",
+            "what's this",
+            "whats this",
+            "about you",
+            "about this shop",
+            "about this store",
+            "tell me about yourself",
+        )
+    ) or re.search(r"\bwho\b.*\b(you|u|bot|assistant)\b", q):
+        desc = f" {business.description}" if business.description else ""
+        lines.append(
+            f"I'm the virtual assistant for {business.name}.{desc} "
+            "I can help you browse flavours, check prices, answer shop questions, "
+            "and place an order when you're ready."
+        )
+
+    if any(
+        phrase in q
+        for phrase in ("are you ok", "are you okay", "how are you", "how r u", "how's it going", "how are u")
+    ) or re.search(r"\bhow\s+(are|r)\s+(you|u)\b", q):
+        lines.append(
+            f"I'm doing great, thanks for asking! I'm here to help with {business.name} - "
+            "flavours, prices, orders, or shop questions."
+        )
+
+    if any(word in q for word in ("open", "hours", "timing", "close", "closing")) and any(
+        word in q for word in ("open", "hours", "timing", "close", "closing", "today", "tomorrow", "when")
+    ):
         hours = business.business_hours or {}
         if hours:
             lines.append(

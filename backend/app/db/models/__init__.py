@@ -11,7 +11,7 @@ from backend.app.db.models.commerce import (
     OrderItem,
 )
 from backend.app.db.models.conversation import Conversation, Message
-from backend.app.db.models.customer import FAQ, ConsentRecord, Customer
+from backend.app.db.models.customer import FAQ, BuzzwordAlias, ConsentRecord, Customer, KnowledgeArticle
 from backend.app.db.models.platform import (
     AdminSession,
     AdminUser,
@@ -26,6 +26,7 @@ __all__ = [
     "AuditLog",
     "Business",
     "BusinessSetting",
+    "BuzzwordAlias",
     "Cart",
     "CartItem",
     "Checkout",
@@ -34,6 +35,7 @@ __all__ = [
     "Customer",
     "DeliveryAddress",
     "FAQ",
+    "KnowledgeArticle",
     "Message",
     "Order",
     "OrderItem",

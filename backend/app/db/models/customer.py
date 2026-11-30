@@ -47,3 +47,26 @@ class FAQ(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     category: Mapped[str] = mapped_column(String(80), default="general", nullable=False)
     keywords: Mapped[str] = mapped_column(Text, default="", nullable=False)
     active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+
+
+class KnowledgeArticle(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    __tablename__ = "knowledge_articles"
+
+    business_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    category: Mapped[str] = mapped_column(String(80), default="general", nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    keywords: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+
+
+class BuzzwordAlias(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    __tablename__ = "buzzword_aliases"
+
+    business_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    trigger_phrase: Mapped[str] = mapped_column(String(200), nullable=False)
+    canonical_term: Mapped[str] = mapped_column(String(200), nullable=False)
+    target_type: Mapped[str] = mapped_column(String(40), default="product", nullable=False)
+    target_id: Mapped[str | None] = mapped_column(String(36))
+    notes: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)

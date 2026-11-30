@@ -62,7 +62,7 @@
       <div id="customers"></div>
     </section>
     <section id="tab-handoff" hidden><h2>Human handoff queue</h2><div id="handoff"></div></section>
-    <section id="tab-settings" hidden><h2>Company settings</h2>
+    <section id="tab-settings" hidden><h2>Company & AI settings</h2>
       <form id="settings-form">
         <label>Company name<input id="s-name"></label>
         <label>Description<textarea id="s-description"></textarea></label>
@@ -70,11 +70,25 @@
           <label>Currency<input id="s-currency"></label></div>
         <label>Delivery zones (JSON array)<textarea id="s-zones" rows="6"></textarea></label>
         <label>Payment methods (JSON array)<textarea id="s-payments" rows="2"></textarea></label>
+        <h3>AI Persona</h3>
+        <div class="row"><label>Bot name<input id="s-bot-name" placeholder="Frosty Scoops Assistant"></label>
+          <label>Brand voice<input id="s-brand-voice" placeholder="warm and friendly"></label></div>
+        <div class="row"><label>Response detail<select id="s-detail"><option value="concise">concise</option><option value="balanced" selected>balanced</option><option value="detailed">detailed</option></select></label></div>
+        <label>Fallback escalation message<textarea id="s-fallback" rows="2"></textarea></label>
+        <label>Custom business rules / instructions<textarea id="s-rules" rows="4" placeholder="e.g. Always recommend waffle cones; mention allergens when asked; keep replies short."></textarea></label>
         <p><button type="submit">Save settings</button></p>
       </form>
     </section>
     <section id="tab-faqs" hidden><h2>FAQs</h2><div id="faqs"></div>
-      <form id="faq-form"><label>Question<input id="f-question" required></label><label>Answer<textarea id="f-answer" required></textarea></label><p><button type="submit">Add FAQ</button></p></form>
+      <form id="faq-form"><label>Question<input id="f-question" required></label><label>Answer<textarea id="f-answer" required></textarea></label>
+      <div class="row"><label>Category<input id="f-category" value="general"></label><label>Keywords<input id="f-keywords"></label></div>
+      <p><button type="submit">Add FAQ</button></p></form>
+    </section>
+    <section id="tab-knowledge" hidden><h2>Knowledge Articles</h2><p class="muted">Add policies, offers, dietary info, or any custom knowledge the chatbot should answer from.</p><div id="knowledge"></div>
+      <form id="knowledge-form"><label>Title<input id="k-title" required></label><div class="row"><label>Category<input id="k-category" value="general"></label><label>Keywords<input id="k-keywords"></label></div><label>Content<textarea id="k-content" rows="4" required></textarea></label><p><button type="submit">Add Article</button></p></form>
+    </section>
+    <section id="tab-buzzwords" hidden><h2>Buzzwords / Synonyms</h2><p class="muted">Map misspellings, slang, or aliases to canonical terms (e.g. "vinila" ? "vanilla", "cod" ? "cash on delivery").</p><div id="buzzwords"></div>
+      <form id="buzzword-form"><div class="row"><label>Trigger phrase<input id="b-trigger" required></label><label>Canonical term<input id="b-canonical" required></label></div><div class="row"><label>Target type<select id="b-type"><option value="product">product</option><option value="variant">variant</option><option value="category">category</option><option value="intent">intent</option><option value="faq">faq</option></select></label><label>Notes<input id="b-notes"></label></div><p><button type="submit">Add Buzzword</button></p></form>
     </section>
   </div>
 </main>
@@ -114,7 +128,7 @@ $('logout').addEventListener('click', async () => { await api('/api/admin/logout
 document.querySelectorAll('[data-tab]').forEach(b => b.addEventListener('click', () => loadTab(b.dataset.tab)));
 function loadTab(tab) {
   document.querySelectorAll('section[id^="tab-"]').forEach(s => s.hidden = s.id !== `tab-${tab}`);
-  ({overview: loadOverview, products: loadProducts, orders: loadOrders, customers: loadCustomers, handoff: loadHandoff, settings: loadSettings, faqs: loadFaqs})[tab]();
+  ({overview: loadOverview, products: loadProducts, orders: loadOrders, customers: loadCustomers, handoff: loadHandoff, settings: loadSettings, faqs: loadFaqs, knowledge: loadKnowledge, buzzwords: loadBuzzwords})[tab]();
 }
 async function loadOverview() {
   try {
@@ -198,6 +212,9 @@ async function loadSettings() {
     $('s-name').value = d.business.name || ''; $('s-description').value = d.business.description || '';
     $('s-min').value = (d.settings.minimum_order_minor / 100).toFixed(2); $('s-currency').value = d.settings.currency;
     $('s-zones').value = JSON.stringify(d.settings.delivery_zones, null, 2); $('s-payments').value = JSON.stringify(d.settings.payment_methods, null, 2);
+    $('s-bot-name').value = d.settings.bot_name || ''; $('s-brand-voice').value = d.settings.brand_voice || '';
+    $('s-detail').value = d.settings.response_detail_level || 'balanced';
+    $('s-fallback').value = d.settings.fallback_escalation_message || ''; $('s-rules').value = d.settings.custom_business_rules || '';
   } catch (e) { msg(e.message); }
 }
 $('settings-form').addEventListener('submit', async e => {
@@ -206,24 +223,56 @@ $('settings-form').addEventListener('submit', async e => {
     await api('/api/admin/settings/business', {method: 'PATCH', body: JSON.stringify({name: $('s-name').value, description: $('s-description').value})});
     await api('/api/admin/settings', {method: 'PATCH', body: JSON.stringify({
       minimum_order_minor: Math.round(Number($('s-min').value) * 100), currency: $('s-currency').value,
-      delivery_zones: JSON.parse($('s-zones').value), payment_methods: JSON.parse($('s-payments').value)})});
-    msg('Settings saved.');
+      delivery_zones: JSON.parse($('s-zones').value), payment_methods: JSON.parse($('s-payments').value),
+      bot_name: $('s-bot-name').value, brand_voice: $('s-brand-voice').value, response_detail_level: $('s-detail').value,
+      fallback_escalation_message: $('s-fallback').value, custom_business_rules: $('s-rules').value})});
+    msg('Settings saved. Chatbot will use updated persona/knowledge on next message.');
   } catch (err) { msg(err.message); }
 });
 async function loadFaqs() {
   try {
     const d = await api('/api/admin/faqs');
-    $('faqs').replaceChildren(table(['Question', 'Answer', ''], d.items.map(f => {
+    $('faqs').replaceChildren(table(['Question', 'Answer', 'Category', ''], d.items.map(f => {
       const btn = document.createElement('button'); btn.className = 'danger'; btn.textContent = 'Delete';
       btn.onclick = async () => { await api(`/api/admin/faqs/${f.id}`, {method: 'DELETE'}); loadFaqs(); };
-      return [f.question, f.answer, btn];
+      return [f.question, f.answer, f.category || '', btn];
     })));
   } catch (e) { msg(e.message); }
 }
 $('faq-form').addEventListener('submit', async e => {
   e.preventDefault();
-  try { await api('/api/admin/faqs', {method: 'POST', body: JSON.stringify({question: $('f-question').value, answer: $('f-answer').value})}); msg('FAQ added.'); e.target.reset(); loadFaqs(); }
+  try { await api('/api/admin/faqs', {method: 'POST', body: JSON.stringify({question: $('f-question').value, answer: $('f-answer').value, category: $('f-category').value, keywords: $('f-keywords').value})}); msg('FAQ added.'); e.target.reset(); loadFaqs(); }
   catch (err) { msg(err.message); }
+});
+async function loadKnowledge() {
+  try {
+    const d = await api('/api/admin/knowledge');
+    $('knowledge').replaceChildren(table(['Title', 'Category', 'Content', ''], d.items.map(k => {
+      const btn = document.createElement('button'); btn.className = 'danger'; btn.textContent = 'Delete';
+      btn.onclick = async () => { await api(`/api/admin/knowledge/${k.id}`, {method: 'DELETE'}); loadKnowledge(); };
+      return [k.title, k.category, k.content.slice(0,120)+(k.content.length>120?'...':''), btn];
+    })));
+  } catch (e) { msg(e.message); }
+}
+$('knowledge-form').addEventListener('submit', async e => {
+  e.preventDefault();
+  try { await api('/api/admin/knowledge', {method:'POST', body: JSON.stringify({title:$('k-title').value, category:$('k-category').value, keywords:$('k-keywords').value, content:$('k-content').value})}); msg('Knowledge article added.'); e.target.reset(); loadKnowledge(); }
+  catch(err){ msg(err.message); }
+});
+async function loadBuzzwords() {
+  try {
+    const d = await api('/api/admin/buzzwords');
+    $('buzzwords').replaceChildren(table(['Trigger', 'Maps to', 'Type', ''], d.items.map(b => {
+      const btn = document.createElement('button'); btn.className='danger'; btn.textContent='Delete';
+      btn.onclick = async () => { await api(`/api/admin/buzzwords/${b.id}`, {method:'DELETE'}); loadBuzzwords(); };
+      return [b.trigger_phrase, b.canonical_term, b.target_type, btn];
+    })));
+  } catch(e){ msg(e.message); }
+}
+$('buzzword-form').addEventListener('submit', async e => {
+  e.preventDefault();
+  try { await api('/api/admin/buzzwords', {method:'POST', body: JSON.stringify({trigger_phrase:$('b-trigger').value, canonical_term:$('b-canonical').value, target_type:$('b-type').value, notes:$('b-notes').value})}); msg('Buzzword added.'); e.target.reset(); loadBuzzwords(); }
+  catch(err){ msg(err.message); }
 });
 (async () => { try { const me = await api('/api/admin/me'); $('who').textContent = me.email; $('login-section').hidden = true; $('app').hidden = false; loadTab('overview'); } catch (_) { showLogin(); } })();
 </script>

@@ -120,7 +120,6 @@ def product_summary(product: Product, variants: list[ProductVariant], currency: 
             f"{v.name}"
             + (f" ({v.size_label})" if v.size_label else "")
             + f" — {format_money(v.price_minor, currency)}"
-            + (f" [id: {v.id[:8]}]" if v.id else "")
             for v in variants
         )
         parts.append(f"  {options}")

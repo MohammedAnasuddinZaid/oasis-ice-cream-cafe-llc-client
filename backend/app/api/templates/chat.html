@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Frosty Scoops — Local Chat</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <style>
+    :root { color-scheme: light; }
+    body { font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; margin: 0; background: #f4f6f8; }
+    header { background: #1f6feb; color: #fff; padding: 1rem 1.25rem; }
+    header h1 { margin: 0; font-size: 1.2rem; }
+    header p { margin: .25rem 0 0; opacity: .9; font-size: .9rem; }
+    main { max-width: 720px; margin: 1rem auto; background: #fff; border-radius: 12px; box-shadow: 0 2px 12px rgba(0,0,0,.08); display: flex; flex-direction: column; height: calc(100vh - 120px); }
+    #log { flex: 1; overflow-y: auto; padding: 1rem; display: flex; flex-direction: column; gap: .6rem; }
+    .msg { max-width: 85%; padding: .6rem .8rem; border-radius: 10px; line-height: 1.4; white-space: pre-wrap; word-wrap: break-word; }
+    .msg.user { align-self: flex-end; background: #1f6feb; color: #fff; }
+    .msg.bot { align-self: flex-start; background: #eef2f7; color: #111; }
+    .msg.system { align-self: center; background: #fff3cd; color: #664d03; font-size: .85rem; }
+    form { display: flex; gap: .5rem; padding: .75rem; border-top: 1px solid #e5e7eb; }
+    input { flex: 1; padding: .65rem .8rem; border: 1px solid #d1d5db; border-radius: 8px; font-size: 1rem; }
+    button { padding: .65rem 1.1rem; border: none; border-radius: 8px; background: #1f6feb; color: #fff; font-weight: 600; cursor: pointer; }
+    button:disabled { opacity: .6; cursor: not-allowed; }
+    .meta { font-size: .75rem; color: #6b7280; margin-top: .2rem; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Frosty Scoops — Local Chat (simulated WhatsApp)</h1>
+    <p>Mock mode only. No real WhatsApp messages are sent. All replies are simulated.</p>
+  </header>
+  <main>
+    <div id="log">
+      <div class="msg system">Type a message to start chatting with the bot. Try "Hi", "What flavours do you have?", or "I want two Belgian Chocolate 500 ml".</div>
+    </div>
+    <form id="form">
+      <input id="input" type="text" placeholder="Type a message..." autocomplete="off" autofocus>
+      <button id="send" type="submit">Send</button>
+    </form>
+  </main>
+  <script>
+    const log = document.getElementById('log');
+    const input = document.getElementById('input');
+    const form = document.getElementById('form');
+    const sendBtn = document.getElementById('send');
+    const sender = 'web-chat-' + Math.random().toString(36).slice(2, 8);
+
+    function addMsg(text, cls) {
+      const div = document.createElement('div');
+      div.className = 'msg ' + cls;
+      div.textContent = text;
+      log.appendChild(div);
+      log.scrollTop = log.scrollHeight;
+    }
+
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const text = input.value.trim();
+      if (!text) return;
+      addMsg(text, 'user');
+      input.value = '';
+      sendBtn.disabled = true;
+      try {
+        const res = await fetch('/api/mock/inbound', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ sender, message: text })
+        });
+        const data = await res.json();
+        const replies = (data.replies || []);
+        if (replies.length === 0) {
+          addMsg('(no reply)', 'bot');
+        } else {
+          replies.forEach(r => addMsg(r.text, 'bot'));
+        }
+      } catch (err) {
+        addMsg('Error: ' + err.message, 'system');
+      } finally {
+        sendBtn.disabled = false;
+        input.focus();
+      }
+    });
+  </script>
+</body>
+</html>

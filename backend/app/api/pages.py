@@ -23,6 +23,11 @@ def admin_page(request: Request, settings: Settings = Depends(get_settings)):
     )
 
 
+@router.get("/chat", response_class=HTMLResponse)
+def chat_page(request: Request):
+    return _templates.TemplateResponse(request, "chat.html", {})
+
+
 @router.get("/", response_class=HTMLResponse)
 def home(request: Request):
     return HTMLResponse(
@@ -32,6 +37,7 @@ def home(request: Request):
         "<p>Operational endpoints: <a href='/health/live'>/health/live</a>, "
         "<a href='/health/ready'>/health/ready</a>, <a href='/docs'>/docs</a>.</p>"
         "<p>Staff dashboard: <a href='/admin'>/admin</a></p>"
+        "<p>Local chat (simulated WhatsApp): <a href='/chat'>/chat</a></p>"
         "<p>Customer conversations happen in WhatsApp. Local simulation: <code>POST /api/mock/inbound</code>.</p>"
         "</body>"
     )

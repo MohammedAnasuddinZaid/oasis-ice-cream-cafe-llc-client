@@ -78,6 +78,11 @@ class SettingsUpdate(StrictModel):
     ai_enabled: bool | None = None
     max_cart_quantity: int | None = Field(default=None, ge=1, le=100)
     cart_timeout_minutes: int | None = Field(default=None, ge=5, le=10080)
+    bot_name: str | None = Field(default=None, max_length=120)
+    brand_voice: str | None = Field(default=None, max_length=120)
+    response_detail_level: str | None = Field(default=None, max_length=32)
+    fallback_escalation_message: str | None = Field(default=None, max_length=4000)
+    custom_business_rules: str | None = Field(default=None, max_length=6000)
 
 
 class FAQCreate(StrictModel):
@@ -86,6 +91,48 @@ class FAQCreate(StrictModel):
     category: str = Field(default="general", max_length=80)
     keywords: str = Field(default="", max_length=1000)
     active: bool = True
+
+
+class FAQUpdate(StrictModel):
+    question: str | None = Field(default=None, min_length=3, max_length=1000)
+    answer: str | None = Field(default=None, min_length=3, max_length=4000)
+    category: str | None = Field(default=None, max_length=80)
+    keywords: str | None = Field(default=None, max_length=1000)
+    active: bool | None = None
+
+
+class KnowledgeArticleCreate(StrictModel):
+    title: str = Field(min_length=2, max_length=200)
+    category: str = Field(default="general", max_length=80)
+    content: str = Field(min_length=3, max_length=8000)
+    keywords: str = Field(default="", max_length=1000)
+    active: bool = True
+
+
+class KnowledgeArticleUpdate(StrictModel):
+    title: str | None = Field(default=None, min_length=2, max_length=200)
+    category: str | None = Field(default=None, max_length=80)
+    content: str | None = Field(default=None, min_length=3, max_length=8000)
+    keywords: str | None = Field(default=None, max_length=1000)
+    active: bool | None = None
+
+
+class BuzzwordCreate(StrictModel):
+    trigger_phrase: str = Field(min_length=1, max_length=200)
+    canonical_term: str = Field(min_length=1, max_length=200)
+    target_type: str = Field(default="product", max_length=40)
+    target_id: str | None = Field(default=None, max_length=36)
+    notes: str = Field(default="", max_length=1000)
+    active: bool = True
+
+
+class BuzzwordUpdate(StrictModel):
+    trigger_phrase: str | None = Field(default=None, min_length=1, max_length=200)
+    canonical_term: str | None = Field(default=None, min_length=1, max_length=200)
+    target_type: str | None = Field(default=None, max_length=40)
+    target_id: str | None = Field(default=None, max_length=36)
+    notes: str | None = Field(default=None, max_length=1000)
+    active: bool | None = None
 
 
 class OrderStatusUpdate(StrictModel):
