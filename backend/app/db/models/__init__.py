@@ -1,0 +1,44 @@
+"""Import every model so Alembic autogeneration sees the full metadata."""
+
+from backend.app.db.models.business import Business, BusinessSetting
+from backend.app.db.models.catalog import Product, ProductVariant
+from backend.app.db.models.commerce import (
+    Cart,
+    CartItem,
+    Checkout,
+    DeliveryAddress,
+    Order,
+    OrderItem,
+)
+from backend.app.db.models.conversation import Conversation, Message
+from backend.app.db.models.customer import FAQ, ConsentRecord, Customer
+from backend.app.db.models.platform import (
+    AdminSession,
+    AdminUser,
+    AuditLog,
+    OutboundMessage,
+    WebhookEvent,
+)
+
+__all__ = [
+    "AdminSession",
+    "AdminUser",
+    "AuditLog",
+    "Business",
+    "BusinessSetting",
+    "Cart",
+    "CartItem",
+    "Checkout",
+    "ConsentRecord",
+    "Conversation",
+    "Customer",
+    "DeliveryAddress",
+    "FAQ",
+    "Message",
+    "Order",
+    "OrderItem",
+    "OutboundMessage",
+    "Product",
+    "ProductVariant",
+    "WebhookEvent",
+]

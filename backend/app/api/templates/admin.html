@@ -1,0 +1,231 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ app_name }} — Admin</title>
+  <style>
+    :root { color-scheme: light; font-family: system-ui, -apple-system, sans-serif; }
+    body { margin: 0; background: #f5f7fb; color: #17223b; }
+    header { background: #253a63; color: white; padding: 1rem 1.5rem; display: flex; justify-content: space-between; align-items: center; }
+    main { max-width: 1080px; margin: 1.5rem auto; padding: 0 1rem; }
+    section { background: white; border-radius: 10px; padding: 1.2rem; margin-bottom: 1rem; box-shadow: 0 1px 4px #d5dbe8; }
+    button, input, select, textarea { font: inherit; padding: .5rem; border: 1px solid #c4ccdb; border-radius: 6px; }
+    button { background: #2d6cdf; color: white; border: 0; cursor: pointer; }
+    button.secondary { background: #65738d; }
+    button.danger { background: #b42318; }
+    label { display: block; margin-top: .7rem; font-weight: 600; }
+    input, textarea { width: 100%; box-sizing: border-box; }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { text-align: left; padding: .5rem; border-bottom: 1px solid #e6eaf2; vertical-align: top; }
+    .row { display: flex; gap: .5rem; flex-wrap: wrap; align-items: end; }
+    .row > * { flex: 1 1 180px; }
+    .muted { color: #62708a; }
+    #message { min-height: 1.5rem; }
+    .tabs { display: flex; flex-wrap: wrap; gap: .5rem; margin-bottom: 1rem; }
+  </style>
+</head>
+<body>
+<header><strong>{{ app_name }} — Staff dashboard</strong><span id="who"></span></header>
+<main>
+  <section id="login-section">
+    <h2>Staff login</h2>
+    <form id="login-form">
+      <label>Email<input id="email" type="email" required autocomplete="username"></label>
+      <label>Password<input id="password" type="password" required autocomplete="current-password"></label>
+      <p><button type="submit">Sign in</button></p>
+    </form>
+  </section>
+  <div id="app" hidden>
+    <div class="tabs">
+      <button data-tab="overview">Overview</button><button data-tab="products">Products</button>
+      <button data-tab="orders">Orders</button><button data-tab="customers">Customers</button>
+      <button data-tab="handoff">Handoff</button><button data-tab="settings">Settings</button>
+      <button data-tab="faqs">FAQs</button><button id="logout" class="secondary">Sign out</button>
+    </div>
+    <p id="message" class="muted"></p>
+    <section id="tab-overview"><h2>Overview</h2><div id="overview"></div></section>
+    <section id="tab-products" hidden><h2>Products &amp; prices</h2>
+      <div id="products"></div>
+      <h3>Add product</h3>
+      <form id="product-form">
+        <div class="row"><label>Name<input id="p-name" required></label><label>Category<input id="p-category" value="Ice Cream"></label></div>
+        <label>Description<input id="p-description"></label>
+        <div class="row"><label>First variant name<input id="p-variant" value="Single serving" required></label>
+          <label>Price (rupees)<input id="p-price" type="number" min="1" step="0.01" required></label></div>
+        <p><button type="submit">Add product</button></p>
+      </form>
+    </section>
+    <section id="tab-orders" hidden><h2>Orders</h2><div id="orders"></div></section>
+    <section id="tab-customers" hidden><h2>Customers</h2>
+      <div class="row"><input id="customer-search" placeholder="Search name, phone or WhatsApp ID"><button id="customer-search-btn">Search</button></div>
+      <div id="customers"></div>
+    </section>
+    <section id="tab-handoff" hidden><h2>Human handoff queue</h2><div id="handoff"></div></section>
+    <section id="tab-settings" hidden><h2>Company settings</h2>
+      <form id="settings-form">
+        <label>Company name<input id="s-name"></label>
+        <label>Description<textarea id="s-description"></textarea></label>
+        <div class="row"><label>Minimum order (rupees)<input id="s-min" type="number" min="0" step="0.01"></label>
+          <label>Currency<input id="s-currency"></label></div>
+        <label>Delivery zones (JSON array)<textarea id="s-zones" rows="6"></textarea></label>
+        <label>Payment methods (JSON array)<textarea id="s-payments" rows="2"></textarea></label>
+        <p><button type="submit">Save settings</button></p>
+      </form>
+    </section>
+    <section id="tab-faqs" hidden><h2>FAQs</h2><div id="faqs"></div>
+      <form id="faq-form"><label>Question<input id="f-question" required></label><label>Answer<textarea id="f-answer" required></textarea></label><p><button type="submit">Add FAQ</button></p></form>
+    </section>
+  </div>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const msg = (text) => { $('message').textContent = text; };
+function csrf() {
+  const found = document.cookie.split('; ').find(c => c.startsWith('frosty_csrf='));
+  return found ? decodeURIComponent(found.split('=')[1]) : '';
+}
+async function api(path, options = {}) {
+  options.credentials = 'same-origin';
+  options.headers = Object.assign({'Content-Type': 'application/json', 'X-CSRF-Token': csrf()}, options.headers || {});
+  const res = await fetch(path, options);
+  if (res.status === 401) { showLogin(); throw new Error('Session expired'); }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.detail || data.error?.message || `HTTP ${res.status}`);
+  return data;
+}
+function el(tag, text) { const node = document.createElement(tag); node.textContent = text ?? ''; return node; }
+function table(headers, rows) {
+  const t = document.createElement('table'); const head = document.createElement('tr');
+  headers.forEach(h => head.appendChild(el('th', h))); t.appendChild(head);
+  rows.forEach(cells => { const tr = document.createElement('tr'); cells.forEach(c => { const td = el('td'); if (c instanceof Node) td.appendChild(c); else td.textContent = c ?? ''; tr.appendChild(td); }); t.appendChild(tr); });
+  return t;
+}
+function showLogin() { $('login-section').hidden = false; $('app').hidden = true; $('who').textContent = ''; }
+$('login-form').addEventListener('submit', async e => {
+  e.preventDefault(); msg('Signing in…');
+  try {
+    await api('/api/admin/login', {method: 'POST', body: JSON.stringify({email: $('email').value, password: $('password').value})});
+    const me = await api('/api/admin/me'); $('who').textContent = me.email; $('login-section').hidden = true; $('app').hidden = false;
+    msg('Signed in.'); loadTab('overview');
+  } catch (err) { msg(err.message); }
+});
+$('logout').addEventListener('click', async () => { await api('/api/admin/logout', {method: 'POST'}); showLogin(); });
+document.querySelectorAll('[data-tab]').forEach(b => b.addEventListener('click', () => loadTab(b.dataset.tab)));
+function loadTab(tab) {
+  document.querySelectorAll('section[id^="tab-"]').forEach(s => s.hidden = s.id !== `tab-${tab}`);
+  ({overview: loadOverview, products: loadProducts, orders: loadOrders, customers: loadCustomers, handoff: loadHandoff, settings: loadSettings, faqs: loadFaqs})[tab]();
+}
+async function loadOverview() {
+  try {
+    const d = await api('/api/admin/overview');
+    $('overview').replaceChildren(table(['Metric', 'Value'], [
+      ['Total orders', d.total_orders], ['Customers', d.customers], ['Active conversations', d.active_conversations],
+      ['Pending handoffs', d.pending_handoffs], ['Orders by status', JSON.stringify(d.orders_by_status)]]));
+  } catch (e) { msg(e.message); }
+}
+async function loadProducts() {
+  try {
+    const d = await api('/api/admin/products?limit=100');
+    $('products').replaceChildren(table(['Product', 'Category', 'Variant', 'Price (minor)', 'Active', 'Price edit'], d.items.map(p => {
+      const wrap = document.createElement('span');
+      p.variants.forEach(v => {
+        const row = document.createElement('div');
+        row.append(document.createTextNode(`${v.name}: `));
+        const input = document.createElement('input'); input.type = 'number'; input.min = '1'; input.value = v.price_minor; input.style.width = '110px';
+        const btn = document.createElement('button'); btn.textContent = 'Save'; btn.style.marginLeft = '.3rem';
+        btn.onclick = async () => { try { await api(`/api/admin/variants/${v.id}`, {method: 'PATCH', body: JSON.stringify({price_minor: Number(input.value)})}); msg('Price saved.'); loadProducts(); } catch (err) { msg(err.message); } };
+        row.append(input, btn); wrap.appendChild(row);
+      });
+      return [p.name, p.category, wrap, '', p.active ? 'Yes' : 'No', ''];
+    })));
+  } catch (e) { msg(e.message); }
+}
+$('product-form').addEventListener('submit', async e => {
+  e.preventDefault();
+  const price = Math.round(Number($('p-price').value) * 100);
+  try {
+    await api('/api/admin/products', {method: 'POST', body: JSON.stringify({
+      name: $('p-name').value, category: $('p-category').value, description: $('p-description').value,
+      variants: [{name: $('p-variant').value, price_minor: price}]})});
+    msg('Product added.'); e.target.reset(); loadProducts();
+  } catch (err) { msg(err.message); }
+});
+async function loadOrders() {
+  try {
+    const d = await api('/api/admin/orders?limit=100');
+    $('orders').replaceChildren(table(['Order', 'Status', 'Payment', 'Total (minor)', 'Method', 'Change status'], d.items.map(o => {
+      const select = document.createElement('select');
+      ['CONFIRMED','ACCEPTED_BY_STORE','PREPARING','READY_FOR_PICKUP','OUT_FOR_DELIVERY','COMPLETED','CANCELLED'].forEach(s => {
+        const opt = document.createElement('option'); opt.value = s; opt.textContent = s; select.appendChild(opt);
+      });
+      select.value = o.status;
+      const btn = document.createElement('button'); btn.textContent = 'Update';
+      btn.onclick = async () => { try { await api(`/api/admin/orders/${o.id}/status`, {method: 'PATCH', body: JSON.stringify({status: select.value})}); msg('Status updated.'); loadOrders(); } catch (err) { msg(err.message); } };
+      const cell = document.createElement('div'); cell.append(select, btn);
+      return [o.order_number, o.status, o.payment_status, o.total_minor, o.delivery_method, cell];
+    })));
+  } catch (e) { msg(e.message); }
+}
+async function loadCustomers() {
+  try {
+    const q = encodeURIComponent($('customer-search').value);
+    const d = await api('/api/admin/customers?limit=50&search=' + q);
+    $('customers').replaceChildren(table(['Name', 'Phone', 'Email', 'Status', 'Action'], d.items.map(c => {
+      const btn = document.createElement('button'); btn.className = 'danger'; btn.textContent = 'Redact data';
+      btn.onclick = async () => { if (!confirm('Redact personal data for this customer? Order records remain.')) return; try { await api(`/api/admin/customers/${c.id}`, {method: 'DELETE'}); msg('Customer data redacted.'); loadCustomers(); } catch (err) { msg(err.message); } };
+      return [c.verified_name || c.display_name, c.phone_number || '', c.email || '', c.registration_status, btn];
+    })));
+  } catch (e) { msg(e.message); }
+}
+$('customer-search-btn').addEventListener('click', loadCustomers);
+async function loadHandoff() {
+  try {
+    const d = await api('/api/admin/conversations?handoff=true&limit=100');
+    $('handoff').replaceChildren(table(['Conversation', 'Reason', 'Status', 'Action'], d.items.map(c => {
+      const handling = document.createElement('button'); handling.textContent = 'Mark handling';
+      handling.onclick = async () => { await api(`/api/admin/conversations/${c.id}/handoff`, {method: 'POST', body: JSON.stringify({action: 'handling'})}); loadHandoff(); };
+      const resolve = document.createElement('button'); resolve.textContent = 'Resolve';
+      resolve.onclick = async () => { await api(`/api/admin/conversations/${c.id}/handoff`, {method: 'POST', body: JSON.stringify({action: 'resolve'})}); loadHandoff(); };
+      const cell = document.createElement('div'); cell.append(handling, resolve);
+      return [c.id, c.handoff_reason, c.handoff_status, cell];
+    })));
+  } catch (e) { msg(e.message); }
+}
+async function loadSettings() {
+  try {
+    const d = await api('/api/admin/settings');
+    $('s-name').value = d.business.name || ''; $('s-description').value = d.business.description || '';
+    $('s-min').value = (d.settings.minimum_order_minor / 100).toFixed(2); $('s-currency').value = d.settings.currency;
+    $('s-zones').value = JSON.stringify(d.settings.delivery_zones, null, 2); $('s-payments').value = JSON.stringify(d.settings.payment_methods, null, 2);
+  } catch (e) { msg(e.message); }
+}
+$('settings-form').addEventListener('submit', async e => {
+  e.preventDefault();
+  try {
+    await api('/api/admin/settings/business', {method: 'PATCH', body: JSON.stringify({name: $('s-name').value, description: $('s-description').value})});
+    await api('/api/admin/settings', {method: 'PATCH', body: JSON.stringify({
+      minimum_order_minor: Math.round(Number($('s-min').value) * 100), currency: $('s-currency').value,
+      delivery_zones: JSON.parse($('s-zones').value), payment_methods: JSON.parse($('s-payments').value)})});
+    msg('Settings saved.');
+  } catch (err) { msg(err.message); }
+});
+async function loadFaqs() {
+  try {
+    const d = await api('/api/admin/faqs');
+    $('faqs').replaceChildren(table(['Question', 'Answer', ''], d.items.map(f => {
+      const btn = document.createElement('button'); btn.className = 'danger'; btn.textContent = 'Delete';
+      btn.onclick = async () => { await api(`/api/admin/faqs/${f.id}`, {method: 'DELETE'}); loadFaqs(); };
+      return [f.question, f.answer, btn];
+    })));
+  } catch (e) { msg(e.message); }
+}
+$('faq-form').addEventListener('submit', async e => {
+  e.preventDefault();
+  try { await api('/api/admin/faqs', {method: 'POST', body: JSON.stringify({question: $('f-question').value, answer: $('f-answer').value})}); msg('FAQ added.'); e.target.reset(); loadFaqs(); }
+  catch (err) { msg(err.message); }
+});
+(async () => { try { const me = await api('/api/admin/me'); $('who').textContent = me.email; $('login-section').hidden = true; $('app').hidden = false; loadTab('overview'); } catch (_) { showLogin(); } })();
+</script>
+</body>
+</html>

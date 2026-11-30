@@ -1,0 +1,118 @@
+{
+  "fictional_sample_data": true,
+  "notice": "Frosty Scoops is a fictional business. Prices, stock, policies and delivery areas are illustrative demo data only.",
+  "business": {
+    "name": "Frosty Scoops",
+    "description": "A fictional neighbourhood ice cream shop serving hand-scooped favourites and sorbets.",
+    "contact_email": "hello@frostyscoops.example",
+    "contact_phone": "+91 90000 00000",
+    "address": "12 Demo Lane, Indiranagar, Bengaluru 560038 (fictional address)",
+    "business_hours": {"Monday": "10:00-22:00", "Tuesday": "10:00-22:00", "Wednesday": "10:00-22:00", "Thursday": "10:00-22:00", "Friday": "10:00-23:00", "Saturday": "10:00-23:00", "Sunday": "11:00-22:00"},
+    "timezone": "Asia/Kolkata",
+    "locale": "en",
+    "active": true
+  },
+  "settings": {
+    "ordering_methods": ["delivery", "pickup"],
+    "delivery_zones": [
+      {"name": "Indiranagar", "areas": ["indiranagar"], "fee_minor": 3000, "min_order_minor": 20000, "eta_minutes": 45, "enabled": true},
+      {"name": "Koramangala", "areas": ["koramangala"], "fee_minor": 4000, "min_order_minor": 25000, "eta_minutes": 55, "enabled": true},
+      {"name": "Whitefield", "areas": ["whitefield"], "fee_minor": 6000, "min_order_minor": 35000, "eta_minutes": 75, "enabled": true}
+    ],
+    "minimum_order_rupees": 200,
+    "free_delivery_threshold_rupees": 1000,
+    "currency": "INR",
+    "pickup_enabled": true,
+    "payment_methods": ["Cash on delivery", "Pay at pickup", "UPI on delivery"],
+    "privacy_notice": "We use your name and delivery address only to fulfil your order. We do not sell your details.",
+    "support_instructions": "For urgent help, call the fictional demo number shown in our business profile.",
+    "announcements": "Demo data only — not a real store.",
+    "cancellation_policy": "Orders can be cancelled before preparation begins.",
+    "refund_policy": "Refunds are handled by the store after reviewing the order.",
+    "ai_enabled": true,
+    "max_cart_quantity": 20,
+    "cart_timeout_minutes": 1440
+  },
+  "products": [
+    {
+      "name": "Classic Vanilla",
+      "description": "Smooth, creamy vanilla with real vanilla extract (fictional product).",
+      "category": "Classic Scoops",
+      "ingredients": "Demo ingredient list not for real allergens",
+      "allergens": "Contains milk (fictional sample data)",
+      "variants": [
+        {"name": "Single serving", "size_label": "1 scoop", "price_rupees": 80},
+        {"name": "500 ml tub", "size_label": "500 ml", "price_rupees": 220},
+        {"name": "1 litre tub", "size_label": "1 litre", "price_rupees": 420},
+        {"name": "Family pack", "size_label": "1.5 litre", "price_rupees": 600}
+      ]
+    },
+    {
+      "name": "Belgian Chocolate",
+      "description": "Rich cocoa ice cream with chocolate shavings (fictional product).",
+      "category": "Classic Scoops",
+      "ingredients": "Demo ingredient list not for real allergens",
+      "allergens": "Contains milk and soy (fictional sample data)",
+      "variants": [
+        {"name": "Single serving", "size_label": "1 scoop", "price_rupees": 90},
+        {"name": "500 ml tub", "size_label": "500 ml", "price_rupees": 250},
+        {"name": "1 litre tub", "size_label": "1 litre", "price_rupees": 480},
+        {"name": "Family pack", "size_label": "1.5 litre", "price_rupees": 690}
+      ]
+    },
+    {
+      "name": "Strawberry Delight",
+      "description": "Fruity strawberry scoops with a hint of cream (fictional product).",
+      "category": "Fruit Favourites",
+      "ingredients": "Demo ingredient list not for real allergens",
+      "allergens": "Contains milk (fictional sample data)",
+      "variants": [
+        {"name": "Single serving", "size_label": "1 scoop", "price_rupees": 85},
+        {"name": "500 ml tub", "size_label": "500 ml", "price_rupees": 235},
+        {"name": "1 litre tub", "size_label": "1 litre", "price_rupees": 450}
+      ]
+    },
+    {
+      "name": "Mango Sorbet",
+      "description": "Dairy-free mango sorbet (fictional product).",
+      "category": "Fruit Favourites",
+      "ingredients": "Demo ingredient list not for real allergens",
+      "allergens": "No dairy declared in this fictional sample",
+      "variants": [
+        {"name": "Single serving", "size_label": "1 scoop", "price_rupees": 95},
+        {"name": "500 ml tub", "size_label": "500 ml", "price_rupees": 260},
+        {"name": "1 litre tub", "size_label": "1 litre", "price_rupees": 500}
+      ]
+    },
+    {
+      "name": "Cookies and Cream",
+      "description": "Creamy vanilla with cookie pieces (fictional product).",
+      "category": "Classic Scoops",
+      "ingredients": "Demo ingredient list not for real allergens",
+      "allergens": "Contains milk, wheat and soy (fictional sample data)",
+      "variants": [
+        {"name": "Single serving", "size_label": "1 scoop", "price_rupees": 95},
+        {"name": "500 ml tub", "size_label": "500 ml", "price_rupees": 265},
+        {"name": "1 litre tub", "size_label": "1 litre", "price_rupees": 510}
+      ]
+    },
+    {
+      "name": "Butterscotch Crunch",
+      "description": "Butterscotch flavour with crunchy bits (fictional product).",
+      "category": "Classic Scoops",
+      "ingredients": "Demo ingredient list not for real allergens",
+      "allergens": "Contains milk and wheat (fictional sample data)",
+      "variants": [
+        {"name": "Single serving", "size_label": "1 scoop", "price_rupees": 90},
+        {"name": "500 ml tub", "size_label": "500 ml", "price_rupees": 255},
+        {"name": "1 litre tub", "size_label": "1 litre", "price_rupees": 490}
+      ]
+    }
+  ],
+  "faqs": [
+    {"question": "What does Frosty Scoops sell?", "answer": "This fictional demo shop sells ice cream scoops, tubs and sorbets. Ask for our flavours to see real catalogue entries.", "category": "about", "keywords": "sell products ice cream shop about", "active": true},
+    {"question": "What are your opening hours?", "answer": "Demo hours are Monday to Thursday 10:00-22:00, Friday and Saturday 10:00-23:00, Sunday 11:00-22:00.", "category": "hours", "keywords": "open hours time closed", "active": true},
+    {"question": "How can I contact the shop?", "answer": "This is a fictional demo. In a real deployment the configured business phone number and email would appear here.", "category": "support", "keywords": "contact phone email staff human", "active": true},
+    {"question": "What if I need to cancel my order?", "answer": "The demo cancellation policy is: orders can be cancelled before preparation begins.", "category": "policy", "keywords": "cancel cancellation policy refund", "active": true}
+  ]
+}

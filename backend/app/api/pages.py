@@ -1,0 +1,37 @@
+"""Minimal server-rendered admin dashboard (no frontend build step)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from fastapi import APIRouter, Depends, Request
+from fastapi.responses import HTMLResponse
+from fastapi.templating import Jinja2Templates
+
+from backend.app.config import Settings, get_settings
+
+router = APIRouter(tags=["dashboard"])
+_templates = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
+
+
+@router.get("/admin", response_class=HTMLResponse)
+def admin_page(request: Request, settings: Settings = Depends(get_settings)):
+    return _templates.TemplateResponse(
+        request,
+        "admin.html",
+        {"app_name": settings.app_name, "is_production": settings.is_production},
+    )
+
+
+@router.get("/", response_class=HTMLResponse)
+def home(request: Request):
+    return HTMLResponse(
+        "<!doctype html><meta charset='utf-8'><title>Frosty Scoops Agent</title>"
+        "<body style='font-family:system-ui;padding:2rem'>"
+        "<h1>Frosty Scoops WhatsApp Agent</h1>"
+        "<p>Operational endpoints: <a href='/health/live'>/health/live</a>, "
+        "<a href='/health/ready'>/health/ready</a>, <a href='/docs'>/docs</a>.</p>"
+        "<p>Staff dashboard: <a href='/admin'>/admin</a></p>"
+        "<p>Customer conversations happen in WhatsApp. Local simulation: <code>POST /api/mock/inbound</code>.</p>"
+        "</body>"
+    )

@@ -1,0 +1,66 @@
+[build-system]
+requires = ["setuptools>=75"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "frosty-scoops-whatsapp-agent"
+version = "0.3.0"
+description = "WhatsApp ice cream ordering agent using the official Meta Cloud API with deterministic local mock mode"
+readme = "README.md"
+requires-python = ">=3.11,<3.15"
+license = "MIT"
+authors = [{ name = "Clint-Work" }]
+dependencies = [
+  "fastapi>=0.115,<1.0",
+  "uvicorn[standard]>=0.34,<1.0",
+  "pydantic>=2.10,<3.0",
+  "pydantic-settings>=2.7,<3.0",
+  "SQLAlchemy>=2.0.36,<2.1",
+  "alembic>=1.14,<2.0",
+  "httpx>=0.28,<1.0",
+  "argon2-cffi>=23.1,<24.0",
+  "email-validator>=2.2,<3.0",
+  "Jinja2>=3.1,<4.0",
+]
+
+[project.optional-dependencies]
+postgres = ["psycopg[binary]>=3.2,<4.0"]
+dev = [
+  "pytest>=8.3,<9.0",
+  "pytest-cov>=6.0,<7.0",
+  "ruff>=0.9,<1.0",
+  "mypy>=1.14,<2.0",
+]
+live-ai = []
+
+[project.scripts]
+frosty = "backend.app.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["backend*"]
+exclude = ["backend.tests*"]
+
+[tool.pytest.ini_options]
+testpaths = ["backend/tests"]
+addopts = "-q --strict-markers"
+markers = [
+  "live: requires external credentials (never run in the default suite)",
+]
+filterwarnings = ["ignore::DeprecationWarning:alembic.*"]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 120
+exclude = [".venv", "backend/migrations/versions"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+ignore = ["B008"]
+
+[tool.mypy]
+python_version = "3.11"
+plugins = []
+ignore_missing_imports = true
+check_untyped_defs = true
+warn_unused_ignores = false
+exclude = ["backend/migrations/", "backend/tests/"]
