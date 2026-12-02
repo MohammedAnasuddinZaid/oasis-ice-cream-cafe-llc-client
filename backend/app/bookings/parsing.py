@@ -165,6 +165,24 @@ _CHANGE_WORDS = (
     "palitan", "baguhin", "mali", "ayusin",
 )
 
+# A request to speak to a real person. Kept to unambiguous phrases so ordinary
+# questions ("can someone come early?") are not misread as an escalation.
+_HUMAN_PHRASES = (
+    "real person", "real human", "actual person", "human being", "a human",
+    "speak to a human", "talk to a human", "speak to a person", "talk to a person",
+    "speak to someone", "talk to someone", "speak with someone", "talk with someone",
+    "customer service", "customer support", "speak to your team", "talk to your team",
+    "speak to the team", "talk to the team", "speak to a manager", "talk to a manager",
+    "someone real",
+    "شخص حقيقي", "موظف", "مندوب", "خدمة العملاء",
+    "اصل آدمی", "انسان سے بات", "نمائندہ",
+    "असली इंसान", "इंसान से बात", "प्रतिनिधि",
+    "യഥാർത്ഥ മനുഷ്യൻ", "മനുഷ്യനോട് സംസാര",
+    "உண்மையான மனிதர்", "மனிதரிடம் பேச",
+    "আসল মানুষ", "মানুষের সাথে কথা",
+    "tunay na tao", "kausapin ang tao",
+)
+
 # Which part of the booking a sentence is talking about (checked in this order).
 _FIELD_WORDS = {
     "name": ("name", "call me", "اسم", "نام", "नाम", "പേര", "பெயர்", "নাম", "pangalan"),
@@ -334,6 +352,22 @@ def wants_change(text: str) -> bool:
     return any(word in raw for word in _CHANGE_WORDS)
 
 
+def wants_human(text: str) -> bool:
+    """True when the customer asks for a real person, in any supported language."""
+    raw = (text or "").lower()
+    if any(phrase in raw for phrase in _HUMAN_PHRASES):
+        return True
+    # "can I speak to an agent / a manager?" — needs the request verb so ordinary
+    # uses of "staff" or "manager" don't trigger an escalation.
+    return bool(
+        re.search(
+            r"\b(?:speak|talk|chat|connect|call)\b[^.?!]*\b"
+            r"(?:human|agent|representative|manager|person|someone|staff)\b",
+            raw,
+        )
+    )
+
+
 def change_target(text: str) -> str | None:
     """Which booking field a correction is about, if the wording names one."""
     raw = (text or "").lower()
@@ -410,16 +444,25 @@ def parse_headcount(text: str) -> int | None:
             if count is not None:
                 return count
 
-    # "we'll be 40", "party of 12", "make it 30", "40 now".
+    # "we'll be 40", "party of 12", "make it 30", "can we do 7", "40 now".
     loose = re.search(
         r"(?:we(?:'ll| will| are| have)?(?:\s+(?:be|have|get))?|there (?:will be|are)|"
-        r"party of|group of|make it|make that|it'?s|its|around|about|approximately|approx\.?)\s+"
+        r"party of|group of|make it|make that|it'?s|its|"
+        r"can we do|could we do|shall we do|let'?s do|we'?ll do|we will do|"
+        r"around|about|approximately|approx\.?)\s+"
         r"(\d{1,4})\b(?!\s*(?:am|pm|a\.m|p\.m|:))",
         raw,
         flags=re.IGNORECASE,
     )
     if loose:
         value = int(loose.group(1))
+        if 1 <= value <= 1000:
+            return value
+
+    # "7 instead", "12 then" — a replacement count with no keyword in front.
+    instead = re.search(r"\b(\d{1,4})\b\s+(?:instead|then)\b", raw, flags=re.IGNORECASE)
+    if instead:
+        value = int(instead.group(1))
         if 1 <= value <= 1000:
             return value
 
@@ -631,6 +674,24 @@ _TIME_WORDS = {
 }
 
 
+def _is_quantity_context(raw: str, start: int, end: int) -> bool:
+    """True when a number is grammatically a guest count, not a clock time."""
+    after = raw[end : end + 16]
+    if re.match(
+        r"\s*(?:people|guests?|persons?|pax|of us|members?|adults?|kids?|children)\b",
+        after,
+    ):
+        return True
+    before = raw[:start]
+    return bool(
+        re.search(
+            r"(?:make it|make that|party of|group of|we'?ll be|we will be|"
+            r"there (?:will be|are))\s*$",
+            before,
+        )
+    )
+
+
 def parse_time_slot(text: str) -> str | None:
     raw = " ".join(normalize_digits(text or "").lower().split())
     if not raw:
@@ -650,6 +711,10 @@ def parse_time_slot(text: str) -> str | None:
 
     match = re.search(r"\b(\d{1,2})(?::(\d{2}))?\s*(am|pm|a\.m\.|p\.m\.)?\b", raw)
     if match:
+        # "20 guests" and "make it 20" are guest counts, never a 20:00 booking —
+        # but an explicit clock marker ("make it 8pm") always means a real time.
+        if not match.group(3) and _is_quantity_context(raw, match.start(), match.end()):
+            return None
         hour = int(match.group(1))
         marker = (match.group(3) or "").replace(".", "")
         if marker == "pm" and hour < 12:

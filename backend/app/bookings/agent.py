@@ -14,6 +14,7 @@ from datetime import date, datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from backend.app.ai.provider import AIProvider
@@ -41,12 +42,13 @@ from backend.app.bookings.parsing import (
     parse_time_slot,
     wants_cancel,
     wants_change,
+    wants_human,
     wants_new_booking,
     wants_reschedule,
 )
 from backend.app.catalog.service import get_business, get_business_settings
 from backend.app.conversations import service as conv
-from backend.app.db.models.conversation import Conversation
+from backend.app.db.models.conversation import Conversation, Message
 from backend.app.db.models.customer import Customer
 from backend.app.knowledge.gaps import record_gap
 from backend.app.knowledge.service import company_answer, search_faq
@@ -233,6 +235,22 @@ class BookingAgent:
             elif any(token in lowered for token in ("no", "cancel", "reject")):
                 text = "no"
 
+        # A pending hand-off pauses the booking flow: the human team owns the chat
+        # until the customer asks to resume. Never talk over a real person.
+        if conversation.handoff_status == "PENDING":
+            lang = normalize_language(str(flow.get("language") or "en"))
+            if wants_cancel(text) or re.search(
+                r"\b(cancel|start over|resume|continue)\b", text, re.IGNORECASE
+            ):
+                conv.resolve_handoff(self.db, conversation)
+                self._save(conversation, flow)
+                return AgentReply(t(lang, "handoff_resume"))
+            return AgentReply(t(lang, "handoff_pending"))
+
+        # "Can a real person help me?" is an escalation, not a booking answer.
+        if wants_human(text):
+            return self._start_handoff(conversation, flow, text)
+
         # The customer can switch languages at any point without losing the draft.
         if stage != STAGE_LANGUAGE and _is_language_change_request(text):
             flow["stage"] = STAGE_LANGUAGE
@@ -274,6 +292,24 @@ class BookingAgent:
         if stage == STAGE_RESCHEDULE_TIME:
             return self._handle_reschedule_time(conversation, flow, text)
         return self._handle_done(conversation, flow, text, customer, location)
+
+    # --------------------------------------------------------------- handoff
+
+    def _start_handoff(
+        self, conversation: Conversation, flow: dict[str, Any], text: str
+    ) -> AgentReply:
+        """Record a genuine request for a person so a human can take over."""
+        lang = normalize_language(str(flow.get("language") or "en"))
+        try:
+            conv.start_handoff(
+                self.db,
+                conversation,
+                reason=(text or "customer requested a person")[:300],
+            )
+        except Exception:  # never drop a customer request because a write failed
+            logger.warning("booking_handoff_failed")
+            self.db.rollback()
+        return AgentReply(t(lang, "fallback_handoff"))
 
     # ---------------------------------------------------------------- language
 
@@ -371,9 +407,21 @@ class BookingAgent:
                 return self._ask_for_change(conversation, flow, target)
             return None
 
+        # The customer named a field to change but supplied only the other value
+        # ("change the address and make it 20 guests"). Apply what we understood
+        # and ask for the missing one instead of guessing an address.
+        pending_location = (
+            target == "location" and "location" not in changes and not location_change
+        )
         if stage == STAGE_DONE:
-            return self._apply_booking_changes(conversation, flow, customer, changes)
-        return self._apply_draft_changes(conversation, flow, customer, changes)
+            reply = self._apply_booking_changes(conversation, flow, customer, changes)
+        else:
+            reply = self._apply_draft_changes(conversation, flow, customer, changes)
+        if pending_location:
+            flow["change_pending"] = "location"
+            self._save(conversation, flow)
+            reply = AgentReply(reply.text + "\n\n" + t(lang, "ask_location"))
+        return reply
 
     def _extract_changes(
         self,
@@ -409,9 +457,11 @@ class BookingAgent:
             changes["time"] = slot
         if date_result.value and (target in (None, "date") or intent):
             changes["date"] = date_result.value
+        # A guest count can accompany a location change ("move it to Al Barsha and
+        # make it 20 guests"). Only the name is exclusive.
         if (
             headcount is not None
-            and target != "location"
+            and target != "name"
             and (
                 target == "headcount"
                 or people_words
@@ -477,6 +527,22 @@ class BookingAgent:
             value,
             flags=re.IGNORECASE,
         ).strip(" ,.-")
+        # Drop a guest-count clause that rode along with the change
+        # ("...and make it 20 guests") so the address itself stays clean.
+        value = re.sub(
+            r"\b(?:and\s+)?(?:make it|make that|it'?s|its)\s+\d{1,4}\b.*$",
+            "",
+            value,
+            flags=re.IGNORECASE,
+        ).strip()
+        value = re.sub(
+            r"\b\d{1,4}\s*(?:people|guests?|persons?|pax|of us|members?|adults?|kids?|children)"
+            r"\b.*$",
+            "",
+            value,
+            flags=re.IGNORECASE,
+        ).strip()
+        value = re.sub(r"[\s,]*(?:and|with|for)\s*$", "", value, flags=re.IGNORECASE).strip(" ,.-")
         return value
 
     def _ask_for_change(
@@ -781,10 +847,10 @@ class BookingAgent:
         lang = normalize_language(str(flow.get("language") or "en"))
         result = parse_date_detail(text, _today(self.timezone))
         if not result.value:
-            hint = t(lang, "date_invalid")
+            # Be honest about *why* a date was refused instead of a generic ask.
             if result.reason == "past":
-                hint = t(lang, "date_invalid") + "\n\n" + t(lang, "ask_date")
-            return AgentReply(hint)
+                return AgentReply(t(lang, "date_past"))
+            return AgentReply(t(lang, "date_invalid"))
         flow["date"] = result.value
         flow["stage"] = STAGE_TIME
         self._save(conversation, flow)
@@ -1278,7 +1344,7 @@ class BookingAgent:
         lang = normalize_language(str(flow.get("language") or "en"))
         answer = self._knowledge_answer(text)
         if not answer:
-            answer = self._ai_answer(text)
+            answer = self._ai_answer(conversation, flow, text, lang)
         if answer:
             prompt = self._current_prompt(conversation, flow, lang)
             return AgentReply(answer + ("\n\n" + prompt if prompt else ""))
@@ -1317,7 +1383,13 @@ class BookingAgent:
             return answer
         return search_faq(self.db, business.id, text)
 
-    def _ai_answer(self, text: str) -> str | None:
+    def _ai_answer(
+        self,
+        conversation: Conversation,
+        flow: dict[str, Any],
+        text: str,
+        lang: str,
+    ) -> str | None:
         """Optional, grounded fallback. Never used to invent availability or policy."""
         if (
             not self.settings.ai_enabled
@@ -1330,11 +1402,12 @@ class BookingAgent:
             for zone in (self.setting.delivery_zones or [])
             if zone.get("enabled", True)
         )
+        language_name = LANGUAGE_NAMES.get(lang, "English")
         system_prompt = (
             "You are the warm WhatsApp assistant for Oasis Ice Cream Cafe LLC in the UAE. "
-            "Answer ONLY from the supplied business facts. Never invent prices, availability, "
-            "booking state or policies. If the facts do not contain the answer, return an empty answer. "
-            "Answer in the customer's language when possible. Keep it under 3 short sentences."
+            f"Reply in {language_name}. Answer ONLY from the supplied business facts and the current "
+            "booking state. Never invent prices, availability, booking status or policies. If the "
+            "facts do not contain the answer, return an empty answer. Keep it under 3 short sentences."
         )
         business = self.business
         assert business is not None
@@ -1347,6 +1420,13 @@ class BookingAgent:
             f"Cancellation policy: {self.setting.cancellation_policy}\n"
             f"Support: {self.setting.support_instructions}\n"
         )
+        location = flow.get("location") or {}
+        booking_state = (
+            f"name={flow.get('name') or ''}; location={location.get('address_text', '')}; "
+            f"guests={flow.get('headcount') or ''}; date={flow.get('date') or ''}; "
+            f"time={flow.get('time') or ''}"
+        )
+        recent = self._recent_customer_messages(conversation)
         tool = {
             "name": "answer_question",
             "description": "Return a grounded answer, or an empty answer when unsure.",
@@ -1359,7 +1439,12 @@ class BookingAgent:
         try:
             decision = self.provider.generate_decision(
                 system_prompt=system_prompt,
-                user_prompt=f"Business facts:\n{facts}\n\nCustomer question: {text}",
+                user_prompt=(
+                    f"Business facts:\n{facts}\n\n"
+                    f"Current booking state:\n{booking_state}\n\n"
+                    f"Recent customer messages (oldest first):\n{recent}\n\n"
+                    f"Customer question: {text}"
+                ),
                 tools=[tool],
                 model=self.settings.ai_model,
                 timeout_seconds=self.settings.ai_request_timeout_seconds,
@@ -1372,6 +1457,26 @@ class BookingAgent:
         if not answer or answer.lower() in {"unknown", "i don't know", "no answer"}:
             return None
         return answer
+
+    def _recent_customer_messages(self, conversation: Conversation, limit: int = 5) -> str:
+        """A short, bounded slice of this conversation for grounded follow-up answers.
+
+        Only this customer's own messages are used, and only a few of them, so the
+        model gets context without an unbounded prompt or another customer's data.
+        """
+        rows = list(
+            self.db.scalars(
+                select(Message)
+                .where(
+                    Message.conversation_id == conversation.id,
+                    Message.direction == "INBOUND",
+                )
+                .order_by(Message.created_at.desc())
+                .limit(limit)
+            ).all()
+        )
+        lines = [str(row.text_preview) for row in reversed(rows) if row.text_preview]
+        return "\n".join(f"- {line}" for line in lines) or "(none)"
 
     def _current_prompt(
         self, conversation: Conversation, flow: dict[str, Any], lang: str

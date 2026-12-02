@@ -945,6 +945,15 @@ _EXTRA_MESSAGES: dict[str, dict[str, str]] = {
         "new_booking_location": (
             "I'd love to help with another van. 🍦 Where is the new celebration happening?"
         ),
+        "date_past": (
+            "That date has already passed, so I can't book it. Could you share a future date — "
+            "for example “this Friday” or “25 December”?"
+        ),
+        "handoff_pending": (
+            "A member of our Oasis team has been asked to help you and will reply here shortly. "
+            "If you'd rather continue with me, just say “cancel”."
+        ),
+        "handoff_resume": "No problem — we're back together. Is there anything else I can help with?",
     },
     "ar": {
         "name_invalid": "عذراً، لم أفهم اسمك تماماً. يكفي الاسم الأول. 😊",

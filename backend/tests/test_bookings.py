@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from backend.app.ai.provider import AgentDecision, AIProvider
 from backend.app.ai.providers.mock import OfflineProvider
 from backend.app.bookings import service as bookings
 from backend.app.bookings.agent import BookingAgent
@@ -24,12 +25,14 @@ from backend.app.bookings.parsing import (
     parse_headcount,
     parse_name,
     parse_time_slot,
+    wants_human,
 )
 from backend.app.catalog.service import get_business
 from backend.app.config import get_settings
 from backend.app.conversations.service import get_or_create_conversation
 from backend.app.customers.service import get_or_create_customer
 from backend.app.db.models.booking import Booking, DispatchOffer, Driver
+from backend.app.db.models.conversation import Message
 from backend.app.security.auth import create_admin
 
 FUTURE_DATE = (date.today() + timedelta(days=30)).isoformat()
@@ -462,6 +465,176 @@ def test_post_confirmation_name_change_keeps_driver(db: Session) -> None:
     assert booking.customer_name == "Noura"
     # A name edit does not invalidate the driver's promise.
     assert booking.status == bookings.CONFIRMED
+
+
+def test_a_guest_count_is_never_read_as_a_clock_time() -> None:
+    assert parse_headcount("can we do 7 instead") == 7
+    assert parse_headcount("7 instead") == 7
+    assert parse_headcount("make it 20") == 20
+    # The number in a guest count must not become a 20:00 or 12:00 booking.
+    assert parse_time_slot("20 guests") is None
+    assert parse_time_slot("make it 20") is None
+    assert parse_time_slot("12 people") is None
+    assert parse_time_slot("6 pm") == "18:00-20:00"
+    # An explicit clock marker after "make it" is still a real time.
+    assert parse_time_slot("actually make it 8pm") == "20:00-22:00"
+    assert parse_time_slot("make it 9:00 pm") == "20:00-22:00"
+
+
+def test_multi_field_change_applies_location_and_guests(db: Session) -> None:
+    agent, conversation = _agent(db, "multi-field-user")
+    _drive_to_booking(agent, conversation)
+
+    reply = agent.handle(
+        conversation, "change the address to Al Shamkha and make it 30 guests"
+    )
+    flow = conversation.workflow_data["booking"]
+    assert flow["headcount"] == 30
+    assert "Al Shamkha" in flow["location"]["address_text"]
+    # The guest count must not have hijacked the time window.
+    assert flow["time"] == "18:00-20:00"
+    assert "night" not in reply.text.lower()
+
+
+def test_address_request_without_a_new_address_keeps_guests(db: Session) -> None:
+    agent, conversation = _agent(db, "address-guests-user")
+    _drive_to_booking(agent, conversation)
+
+    reply = agent.handle(conversation, "change the address and make it 20 guests")
+    flow = conversation.workflow_data["booking"]
+    assert flow["headcount"] == 20
+    # No address was given, so the old one is kept and we ask for the new one.
+    assert flow["location"]["address_text"].startswith("Al Falah")
+    assert "make it 20 guests" not in flow["location"]["address_text"]
+    assert flow.get("change_pending") == "location"
+    assert "where is the celebration" in reply.text.lower()
+
+
+def test_make_it_a_clock_time_at_review_is_not_read_as_a_guest_count(db: Session) -> None:
+    agent, conversation = _agent(db, "review-clock-user")
+    agent.handle(conversation, "hi")
+    agent.handle(conversation, "English")
+    agent.handle(conversation, "My name is Asha")
+    agent.handle(conversation, "Al Falah, Abu Dhabi")
+    agent.handle(conversation, "yes")
+    agent.handle(conversation, "20")
+    agent.handle(conversation, FUTURE_DATE)
+    agent.handle(conversation, "6 pm")
+    assert conversation.workflow_data["booking"]["stage"] == "review"
+
+    reply = agent.handle(conversation, "actually make it 8pm")
+    flow = conversation.workflow_data["booking"]
+    assert flow["time"] == "20:00-22:00"
+    assert flow["headcount"] == 20
+    assert "night" in reply.text.lower()
+
+
+def test_human_request_detection_is_not_overeager() -> None:
+    assert wants_human("can a real person help me?")
+    assert wants_human("I want to talk to a human")
+    assert wants_human("can I speak to an agent please")
+    assert wants_human("أريد التحدث مع شخص حقيقي")
+    # Ordinary booking questions must not be mistaken for an escalation.
+    assert not wants_human("do you have staff to serve 50 people?")
+    assert not wants_human("what time can the van arrive?")
+    assert not wants_human("20 guests")
+
+
+def test_human_handoff_request_is_recorded_and_pauses_bot(db: Session) -> None:
+    agent, conversation = _agent(db, "handoff-user")
+    _drive_to_booking(agent, conversation)
+
+    ack = agent.handle(conversation, "can a real person help me?")
+    assert conversation.handoff_status == "PENDING"
+    assert "team" in ack.text.lower()
+
+    # While a human is pending the bot must not keep answering the booking flow.
+    hold = agent.handle(conversation, "what time is my booking?")
+    assert "team" in hold.text.lower()
+
+    resumed = agent.handle(conversation, "cancel")
+    assert conversation.handoff_status == "RESOLVED"
+    assert "back" in resumed.text.lower()
+
+
+def test_past_date_is_reported_honestly(db: Session) -> None:
+    agent, conversation = _agent(db, "past-date-user")
+    agent.handle(conversation, "hi")
+    agent.handle(conversation, "English")
+    agent.handle(conversation, "My name is Asha")
+    agent.handle(conversation, "Al Falah, Abu Dhabi")
+    agent.handle(conversation, "yes")
+    agent.handle(conversation, "20")
+
+    reply = agent.handle(conversation, "1 January 2020")
+    assert "passed" in reply.text.lower()
+    assert conversation.workflow_data["booking"]["stage"] == "date"
+
+
+class _CapturingProvider(AIProvider):
+    name = "capturing"
+
+    def __init__(self) -> None:
+        self.calls: list[dict[str, str]] = []
+
+    def generate_decision(
+        self,
+        *,
+        system_prompt: str,
+        user_prompt: str,
+        tools,
+        model,
+        timeout_seconds,
+        max_output_tokens,
+    ) -> AgentDecision:
+        self.calls.append({"system": system_prompt, "user": user_prompt})
+        return AgentDecision(
+            tool="answer_question", arguments={"answer": "Yes, there is parking."}
+        )
+
+
+def test_ai_answer_receives_booking_context_and_language(db: Session) -> None:
+    settings = get_settings().model_copy(
+        update={"ai_enabled": True, "ai_provider": "openai_compatible"}
+    )
+    business = get_business(db)
+    assert business is not None
+    customer, _ = get_or_create_customer(db, business.id, wa_id="ai-context-user", bsuid=None)
+    conversation = get_or_create_conversation(db, customer.id, business.id)
+    conversation.workflow_data = {
+        "booking": {
+            "stage": "done",
+            "language": "en",
+            "name": "Asha",
+            "location": {"address_text": "Al Falah, Abu Dhabi"},
+            "headcount": 25,
+            "date": FUTURE_DATE,
+            "time": "18:00-20:00",
+        }
+    }
+    db.commit()
+    db.add(
+        Message(
+            conversation_id=conversation.id,
+            direction="INBOUND",
+            message_type="text",
+            text_preview="we will have a bouncy castle too",
+        )
+    )
+    db.commit()
+
+    provider = _CapturingProvider()
+    agent = BookingAgent(db, provider, settings)
+    answer = agent._ai_answer(
+        conversation, conversation.workflow_data["booking"], "is there parking?", "en"
+    )
+
+    assert answer == "Yes, there is parking."
+    assert provider.calls, "the AI provider should have been called"
+    prompt = provider.calls[0]["user"]
+    assert "Al Falah, Abu Dhabi" in prompt
+    assert "we will have a bouncy castle too" in prompt
+    assert "English" in provider.calls[0]["system"]
 
 
 def test_driver_offer_never_leaks_into_customer_chat(client: TestClient, db: Session) -> None:
