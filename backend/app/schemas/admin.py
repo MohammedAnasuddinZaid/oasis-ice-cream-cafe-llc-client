@@ -225,3 +225,8 @@ class KnowledgeGapResolve(StrictModel):
     resolved: bool = True
     answer: str | None = Field(default=None, min_length=3, max_length=4000)
     category: str = Field(default="from-gap", max_length=80)
+
+
+class BookingRescheduleRequest(StrictModel):
+    event_date: str = Field(min_length=10, max_length=20)
+    time_slot: str = Field(min_length=6, max_length=20)

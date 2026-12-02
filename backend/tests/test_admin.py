@@ -3,7 +3,7 @@ from __future__ import annotations
 from fastapi.testclient import TestClient
 
 
-def test_admin_bootstrap_login_and_product_update(client: TestClient, monkeypatch) -> None:
+def test_admin_bootstrap_login_and_dispatch_overview(client: TestClient, monkeypatch) -> None:
     monkeypatch.setenv("ADMIN_BOOTSTRAP_EMAIL", "owner@example.com")
     monkeypatch.setenv("ADMIN_BOOTSTRAP_PASSWORD", "very-secure-password")
     from backend.app.config import get_settings
@@ -21,13 +21,12 @@ def test_admin_bootstrap_login_and_product_update(client: TestClient, monkeypatc
     csrf = login.cookies.get("frosty_csrf")
     assert csrf
 
-    products = client.get("/api/admin/products")
-    assert products.status_code == 200
-    product = products.json()["items"][0]
-    variant = product["variants"][0]
-    patch = client.patch(
-        f"/api/admin/variants/{variant['id']}",
-        json={"price_minor": variant["price_minor"] + 100},
-        headers={"X-CSRF-Token": csrf},
-    )
-    assert patch.status_code == 200
+    overview = client.get("/api/admin/dispatch")
+    assert overview.status_code == 200
+    body = overview.json()
+    assert "counts" in body
+    assert isinstance(body["drivers"], list)
+
+    bookings = client.get("/api/admin/bookings")
+    assert bookings.status_code == 200
+    assert "items" in bookings.json()

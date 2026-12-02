@@ -1,0 +1,150 @@
+{
+  "fictional_sample_data": true,
+  "notice": "Local demonstration data for Oasis Ice Cream Cafe LLC. Driver names, phone numbers and availability are illustrative. Replace before a live launch.",
+  "business": {
+    "name": "Oasis Ice Cream Cafe LLC",
+    "description": "Oasis Ice Cream Cafe LLC brings a cheerful ice-cream van to celebrations across the UAE. Since our first van in 2011 we have served birthdays, school events, weddings and community gatherings with scoops, cones and smiles.",
+    "contact_email": "hello@oasisicecream.ae",
+    "contact_phone": "+971 50 000 0000",
+    "address": "Umm Al Quwain, United Arab Emirates",
+    "business_hours": {
+      "Monday": "10:00-22:00",
+      "Tuesday": "10:00-22:00",
+      "Wednesday": "10:00-22:00",
+      "Thursday": "10:00-22:00",
+      "Friday": "12:00-23:00",
+      "Saturday": "10:00-23:00",
+      "Sunday": "10:00-22:00"
+    },
+    "timezone": "Asia/Dubai",
+    "locale": "en",
+    "active": true
+  },
+  "settings": {
+    "ordering_methods": ["van_booking"],
+    "delivery_zones": [
+      {"name": "AL FALAH", "areas": ["al falah", "alfalah"], "lat": 24.4370, "lng": 54.6400, "radius_km": 15, "enabled": true},
+      {"name": "AL SHAHAMA", "areas": ["al shahama", "shahama", "alshahama"], "lat": 24.3760, "lng": 54.6160, "radius_km": 12, "enabled": true},
+      {"name": "AL SHAMKHAH", "areas": ["al shamkhah", "shamkhah", "alshamkhah"], "lat": 24.3500, "lng": 54.6200, "radius_km": 12, "enabled": true},
+      {"name": "AL SHAWAMEKH", "areas": ["al shawamekh", "shawamekh", "alshawamekh"], "lat": 24.5160, "lng": 54.5740, "radius_km": 12, "enabled": true},
+      {"name": "AL WATHBAH", "areas": ["al wathbah", "wathbah", "al wathba", "wathba"], "lat": 24.3770, "lng": 54.7270, "radius_km": 15, "enabled": true},
+      {"name": "Al Amerah", "areas": ["al amerah", "amerah", "alamerah"], "lat": 24.2910, "lng": 54.6600, "radius_km": 12, "enabled": true},
+      {"name": "BANIYAS", "areas": ["baniyas", "bani yas"], "lat": 24.3220, "lng": 54.6270, "radius_km": 12, "enabled": true},
+      {"name": "Bada Zayed", "areas": ["bada zayed", "bada zaid", "badazayed"], "lat": 24.3440, "lng": 54.5420, "radius_km": 12, "enabled": true},
+      {"name": "KHALIFA CITY", "areas": ["khalifa city", "khalifah city", "khalifa"], "lat": 24.4260, "lng": 54.5890, "radius_km": 15, "enabled": true},
+      {"name": "MADINAT AL RIYAD", "areas": ["madinat al riyad", "madinat al riyadh", "al riyad", "al riyadh"], "lat": 24.3870, "lng": 54.7350, "radius_km": 15, "enabled": true},
+      {"name": "Madinat Zayed", "areas": ["madinat zayed", "madinat zaid"], "lat": 23.6480, "lng": 53.7050, "radius_km": 25, "enabled": true},
+      {"name": "Mohammed Bin Zayed", "areas": ["mohammed bin zayed", "mohammed bin zaid", "mbz", "mbz city"], "lat": 24.4360, "lng": 54.5290, "radius_km": 15, "enabled": true},
+      {"name": "REMAH", "areas": ["remah", "al remah", "rameh"], "lat": 24.1900, "lng": 55.2000, "radius_km": 30, "enabled": true},
+      {"name": "Abu Dhabi", "areas": ["abu dhabi", "abudhabi", "abu dhabi city"], "lat": 24.4539, "lng": 54.3773, "radius_km": 30, "enabled": true},
+      {"name": "Dubai", "areas": ["dubai", "dxb"], "lat": 25.2048, "lng": 55.2708, "radius_km": 40, "enabled": true},
+      {"name": "Sharjah", "areas": ["sharjah"], "lat": 25.3463, "lng": 55.4209, "radius_km": 30, "enabled": true},
+      {"name": "Ajman", "areas": ["ajman"], "lat": 25.4052, "lng": 55.5136, "radius_km": 25, "enabled": true},
+      {"name": "Umm Al Quwain", "areas": ["umm al quwain", "umm al qaiwain", "uaq"], "lat": 25.5647, "lng": 55.5552, "radius_km": 25, "enabled": true},
+      {"name": "Ras Al Khaimah", "areas": ["ras al khaimah", "ras al khaima", "rak"], "lat": 25.8007, "lng": 55.9762, "radius_km": 30, "enabled": true},
+      {"name": "Fujairah", "areas": ["fujairah"], "lat": 25.1288, "lng": 56.3265, "radius_km": 30, "enabled": true}
+    ],
+    "minimum_order_rupees": 1,
+    "free_delivery_threshold_rupees": null,
+    "currency": "AED",
+    "pickup_enabled": false,
+    "payment_methods": ["Quote shared on WhatsApp", "Cash on the day", "Bank transfer"],
+    "privacy_notice": "We use your name, phone number and address only to arrange your ice-cream van booking. We never sell your details.",
+    "support_instructions": "If you need a person right away, reply here and our team will step in. You can also call the Oasis team during opening hours.",
+    "announcements": "We bring the van to you — you pick the date, time and place. We handle the rest.",
+    "cancellation_policy": "Plans change, and that is okay. Tell us here and we will cancel or move your booking with no fuss. Please let us know at least 24 hours before the event where possible.",
+    "refund_policy": "Any deposit is reviewed by the Oasis team case by case. Message us here and a person will help.",
+    "ai_enabled": true,
+    "max_cart_quantity": 1,
+    "cart_timeout_minutes": 1440,
+    "bot_name": "Oasis",
+    "brand_voice": "Warm, sweet, humble and human — like a friendly neighbour who happens to bring ice cream.",
+    "response_detail_level": "balanced",
+    "fallback_escalation_message": "Let me bring a real person from the Oasis team into this chat so we get it right.",
+    "custom_business_rules": "Never invent availability, prices or policies. The booking flow (date, time, address, headcount) is authoritative. Do not ask customers to choose flavours or products — they are booking the van for their event.",
+    "accepting_orders": true,
+    "pause_message": ""
+  },
+  "products": [],
+  "faqs": [
+    {
+      "question": "What is Oasis Ice Cream Cafe LLC?",
+      "answer": "Oasis Ice Cream Cafe LLC is a family-run ice-cream van business in the UAE. We have been bringing our vans to celebrations since 2011, across Abu Dhabi and the other Emirates. You book the van for your event, and we bring the ice cream and the smiles.",
+      "category": "about",
+      "keywords": "about oasis who are you company story since 2011",
+      "active": true
+    },
+    {
+      "question": "How does booking an ice-cream van work?",
+      "answer": "It is simple and human. Tell us your name, where the event is, how many guests, and the date and time that suit you. We check honestly whether a van is free, then a driver accepts and we send you a sweet confirmation on WhatsApp. No forms, no long checkout.",
+      "category": "booking",
+      "keywords": "how book booking van process steps reserve",
+      "active": true
+    },
+    {
+      "question": "Which areas do you cover?",
+      "answer": "Our vans serve Abu Dhabi and the surrounding neighbourhoods, and we can reach the other Emirates too. Share your location pin or address and we will check honestly for your date. If we cannot reach you, we will say so and help find another option.",
+      "category": "coverage",
+      "keywords": "area areas coverage cover where deliver serve emirates abu dhabi dubai sharjah",
+      "active": true
+    },
+    {
+      "question": "Can we choose flavours and products?",
+      "answer": "You are booking the van for your celebration, so there is no menu to build or cart to fill. Our team brings a lovely spread of ice cream for your guests. If you have a special request, just tell us here and we will do our best.",
+      "category": "products",
+      "keywords": "flavour flavor choose menu products cart order ice cream",
+      "active": true
+    },
+    {
+      "question": "How much does it cost?",
+      "answer": "Every celebration is a little different, so the Oasis team shares a clear quote based on your guests, date and location. Ask here and a person will follow up with the details — we never guess a price.",
+      "category": "pricing",
+      "keywords": "price cost how much quote charge rate fees",
+      "active": true
+    },
+    {
+      "question": "How far in advance should I book?",
+      "answer": "The earlier the better, especially for weekends and big events. Tell us your date and we will check honestly what is possible. If your date is full, we will offer another time or ask the team to find a van for you.",
+      "category": "booking",
+      "keywords": "advance lead time how early notice book ahead",
+      "active": true
+    },
+    {
+      "question": "Can I change or cancel my booking?",
+      "answer": "Of course. Just message us here in your own words — for example \"please move it to Saturday\" or \"we need to cancel\". We will take care of it and send you a fresh confirmation. No special commands needed.",
+      "category": "policy",
+      "keywords": "change cancel reschedule move booking policy refund",
+      "active": true
+    },
+    {
+      "question": "How can I contact a person?",
+      "answer": "Reply here and our team will step in. You can also call the Oasis team during opening hours. We are a small, warm team and we would love to help.",
+      "category": "support",
+      "keywords": "contact phone email staff human person help call",
+      "active": true
+    }
+  ],
+  "drivers": [
+    {
+      "name": "Rashid",
+      "phone": "+971500000001",
+      "password": "OasisDriver2026!",
+      "vehicle_label": "Van 1 — Rainbow",
+      "service_areas": []
+    },
+    {
+      "name": "Imran",
+      "phone": "+971500000002",
+      "password": "OasisDriver2026!",
+      "vehicle_label": "Van 2 — Sprinkle",
+      "service_areas": ["AL FALAH", "AL SHAHAMA", "KHALIFA CITY", "Mohammed Bin Zayed", "Bada Zayed"]
+    },
+    {
+      "name": "Suresh",
+      "phone": "+971500000003",
+      "password": "OasisDriver2026!",
+      "vehicle_label": "Van 3 — Sundae",
+      "service_areas": ["Dubai", "Sharjah", "Ajman"]
+    }
+  ]
+}

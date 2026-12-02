@@ -2,10 +2,10 @@
 
 ## What is delivered
 
-- Working FastAPI WhatsApp ordering agent codebase with mock and live provider modes.
-- Deterministic local demo and pytest suite.
+- Working FastAPI WhatsApp van-booking codebase with mock and live provider modes: customer chat, admin dispatch dashboard and driver portal on one database.
+- Deterministic local demo and pytest suite (booking, dispatch, driver, webhook, admin, health).
 - Alembic migrations, seed data, Docker/deployment artifacts, CI workflow.
-- Admin dashboard/API, webhook handling, dedupe, signature verification, audit logging.
+- Admin dashboard/API, driver API, webhook handling, dedupe, signature verification, audit logging.
 
 ## What the client must provide for live WhatsApp
 

@@ -19,6 +19,7 @@ REVIEWING_CART = "REVIEWING_CART"
 AWAITING_ORDER_CONFIRMATION = "AWAITING_ORDER_CONFIRMATION"
 ORDER_CONFIRMED = "ORDER_CONFIRMED"
 HUMAN_HANDOFF = "HUMAN_HANDOFF"
+BOOKING = "BOOKING"
 
 STATES = {
     IDLE,
@@ -31,10 +32,11 @@ STATES = {
     AWAITING_ORDER_CONFIRMATION,
     ORDER_CONFIRMED,
     HUMAN_HANDOFF,
+    BOOKING,
 }
 
 # Explicitly permitted transitions. Any state may be reset to IDLE or HUMAN_HANDOFF.
-_ALLOWED: dict[str, set[str]] = {
+_LEGACY_TRANSITIONS: dict[str, set[str]] = {
     IDLE: {
         BROWSING,
         REGISTRATION,
@@ -85,6 +87,25 @@ _ALLOWED: dict[str, set[str]] = {
     ORDER_CONFIRMED: {IDLE, BROWSING, HUMAN_HANDOFF},
     HUMAN_HANDOFF: {IDLE, HUMAN_HANDOFF},
 }
+
+_BOOKING_TARGETS = {
+    IDLE,
+    BROWSING,
+    REGISTRATION,
+    COLLECTING_ORDER_ITEMS,
+    COLLECTING_DELIVERY_METHOD,
+    COLLECTING_ADDRESS,
+    REVIEWING_CART,
+    AWAITING_ORDER_CONFIRMATION,
+    ORDER_CONFIRMED,
+    HUMAN_HANDOFF,
+}
+
+_ALLOWED: dict[str, set[str]] = {
+    state: set(targets) | {BOOKING}
+    for state, targets in _LEGACY_TRANSITIONS.items()
+}
+_ALLOWED[BOOKING] = set(_BOOKING_TARGETS) | {IDLE, HUMAN_HANDOFF}
 
 
 def get_or_create_conversation(db: Session, customer_id: str, business_id: str) -> Conversation:

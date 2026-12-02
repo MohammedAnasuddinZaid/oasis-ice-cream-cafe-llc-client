@@ -15,8 +15,8 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from backend.app.ai.factory import build_ai_provider
+from backend.app.bookings.agent import BookingAgent
 from backend.app.config import Settings
-from backend.app.conversations.agent import OrderingAgent
 from backend.app.conversations.service import get_or_create_conversation
 from backend.app.customers.service import get_or_create_customer
 from backend.app.db.base import utcnow
@@ -118,15 +118,24 @@ def process_webhook(
                         message_type=inbound.message_type,
                         text_preview=(inbound.text or inbound.message_type)[:500],
                         processing_status="RECEIVED",
-                        safe_metadata={"interactive_id": inbound.interactive_id or ""},
+                        safe_metadata={
+                            "interactive_id": inbound.interactive_id or "",
+                            "location": (
+                                f"{inbound.location.get('latitude')},{inbound.location.get('longitude')}"
+                                if inbound.location
+                                else ""
+                            ),
+                            "location_name": inbound.location_name or "",
+                        },
                     )
                 )
                 db.commit()
-                agent = OrderingAgent(db, ai_provider, settings)
+                agent = BookingAgent(db, ai_provider, settings)
                 reply = agent.handle(
                     conversation,
                     inbound.text,
                     interactive_id=inbound.interactive_id,
+                    location=inbound.location,
                 )
                 recipient = inbound.wa_id or inbound.bsuid or ""
                 outbound = dispatch(

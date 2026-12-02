@@ -17,7 +17,7 @@ class Settings(BaseSettings):
 
     # Application
     app_env: Literal["development", "test", "production"] = "development"
-    app_name: str = "Frosty Scoops Assistant"
+    app_name: str = "Oasis Ice Cream Cafe"
     app_version: str = "0.3.0"
     app_base_url: str = "http://localhost:8000"
     log_level: str = "INFO"

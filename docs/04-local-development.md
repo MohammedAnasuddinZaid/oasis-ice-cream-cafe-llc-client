@@ -7,9 +7,12 @@ py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -e ".[dev]"
 Copy-Item .env.example .env
 .\.venv\Scripts\python.exe -m alembic upgrade head
-.\.venv\Scripts\python.exe -m backend.app.cli seed
-.\.venv\Scripts\python.exe -m uvicorn backend.app.main:app --reload
+.\.venv\Scripts\python.exe -m backend.app.cli seed --force
+.\.venv\Scripts\python.exe -m backend.app.cli create-admin --email admin@oasis.local --password "OasisAdmin2026!" --name "Oasis Owner"
+.\.venv\Scripts\python.exe -m uvicorn backend.app.main:app --reload --port 8001
 ```
+
+Customer chat `/chat`, admin dispatch `/admin`, driver portal `/driver`.
 
 Or run the deterministic demo without starting the server:
 
@@ -20,12 +23,13 @@ Or run the deterministic demo without starting the server:
 ## Simulate a WhatsApp message
 
 ```powershell
-curl -X POST http://localhost:8000/api/mock/inbound `
+curl -X POST http://localhost:8001/api/mock/inbound `
   -H "Content-Type: application/json" `
-  -d '{"sender":"demo-user","message":"What flavours do you have?"}'
+  -d '{"sender":"demo-user","message":"Hi"}'
 ```
 
-The response includes `simulated: true` and simulated replies. No Meta call is made.
+The response includes `simulated: true` and the bot reply. No Meta call is made.
+Replay the whole conversation with `GET /api/mock/conversations/demo-user`.
 
 ## Quality checks
 

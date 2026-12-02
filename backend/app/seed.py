@@ -9,12 +9,14 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from backend.app.db.models.booking import Driver
 from backend.app.db.models.business import Business, BusinessSetting
 from backend.app.db.models.catalog import Product, ProductVariant
 from backend.app.db.models.customer import FAQ
 from backend.app.errors import InvalidInput
+from backend.app.security.driver_auth import hash_password
 
-DEFAULT_SEED = Path(__file__).resolve().parents[2] / "data" / "seed" / "frosty_scoops.json"
+DEFAULT_SEED = Path(__file__).resolve().parents[2] / "data" / "seed" / "oasis_ice_cream.json"
 
 
 def _minor(value: Any) -> int:
@@ -51,7 +53,10 @@ def load_seed(db: Session, path: Path | None = None, *, force: bool = False) -> 
         for zone in settings_data.get("delivery_zones", []):
             if zone["name"] in zone_overrides:
                 zone["fee_minor"] = _minor(zone_overrides[zone["name"]])
-    settings_data["minimum_order_minor"] = _minor(settings_data.pop("minimum_order_rupees"))
+    if "minimum_order_rupees" in settings_data:
+        settings_data["minimum_order_minor"] = _minor(settings_data.pop("minimum_order_rupees"))
+    else:
+        settings_data.pop("minimum_order_minor", None)
     if "free_delivery_threshold_rupees" in settings_data:
         threshold = settings_data.pop("free_delivery_threshold_rupees")
         settings_data["free_delivery_threshold_minor"] = (
@@ -64,7 +69,8 @@ def load_seed(db: Session, path: Path | None = None, *, force: bool = False) -> 
         for key, value in settings_data.items():
             setattr(setting, key, value)
 
-    for payload in data["products"]:
+    products = data.get("products", [])
+    for payload in products:
         name = payload["name"]
         product = db.scalar(
             select(Product).where(Product.business_id == business.id, Product.name == name)
@@ -103,11 +109,34 @@ def load_seed(db: Session, path: Path | None = None, *, force: bool = False) -> 
         )
         if exists is None:
             db.add(FAQ(business_id=business.id, **faq))
+    drivers = data.get("drivers", [])
+    for payload in drivers:
+        phone = str(payload.get("phone") or "").strip()
+        if not phone:
+            continue
+        existing_driver = db.scalar(
+            select(Driver).where(Driver.business_id == business.id, Driver.phone == phone)
+        )
+        if existing_driver is None:
+            db.add(
+                Driver(
+                    business_id=business.id,
+                    name=str(payload.get("name") or "Driver")[:150],
+                    phone=phone,
+                    email=payload.get("email"),
+                    password_hash=hash_password(
+                        str(payload.get("password") or "OasisDriver2026!")
+                    ),
+                    vehicle_label=str(payload.get("vehicle_label") or "")[:120],
+                    service_areas=list(payload.get("service_areas") or []),
+                )
+            )
     db.commit()
     return {
         "seeded": True,
         "business_id": business.id,
-        "products": len(data["products"]),
+        "products": len(products),
         "faqs": len(data.get("faqs", [])),
-        "note": "Fictional demo data — never import into a live client's database automatically.",
+        "drivers": len(drivers),
+        "note": "Demonstration data — replace driver credentials and contact details before a live launch.",
     }

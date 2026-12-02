@@ -6,9 +6,9 @@
 - **Development/test database**: SQLite file (`sqlite:///./data/app.db`). Production: PostgreSQL via `DATABASE_URL`.
 - **Meta WhatsApp**: Cloud API only, Graph API version configurable (`WHATSAPP_GRAPH_API_VERSION`, default `v27.0`).
 - **AI provider**: deterministic offline rules by default (`AI_PROVIDER=mock`). Optional OpenAI-compatible provider can be enabled by config; AI never controls money, registration validation, confirmation, or persistence.
-- **Admin UI**: lightweight server-rendered HTML dashboard at `/admin` + JSON admin API under `/api/admin/*`. No Node build step.
-- **Payments**: no in-chat payment capture in MVP. Orders are confirmed with `payment_status=PENDING` and a configured payment method label (cash/UPI on delivery/pickup) for the store to collect.
-- **Seed data**: explicitly fictional "Frosty Scoops" catalogue and policies in `data/seed/frosty_scoops.json`.
+- **Admin UI**: lightweight server-rendered HTML dashboard at `/admin` + JSON admin API under `/api/admin/*`. No Node build step. A driver portal lives at `/driver`.
+- **Payments**: no in-chat payment capture in the MVP. The Oasis team shares a quote on WhatsApp and confirms terms directly; the app never invents a price.
+- **Seed data**: explicitly fictional Oasis business, zones, FAQs and demo drivers in `data/seed/oasis_ice_cream.json`.
 
 ## Explicitly mocked or simulated
 
@@ -19,7 +19,9 @@
 ## Scope boundaries
 
 - Single business/location by default; schema includes `business_id` for future multi-tenant work.
-- No payment gateway, no delivery partner integration, no background worker/queue in MVP. Webhook processing is synchronous after durable acceptance; queue is the documented upgrade path.
+- Customers book the van for an event (headcount, date, time window, address). There are no products, flavours or cart in the customer flow; the Oasis team brings the ice cream.
+- Dispatch is deterministic: an offer is a real record, an acceptance is committed before the customer is told, and "no driver" is shown honestly with a human-intervention flag rather than a false confirmation.
+- No payment gateway, no delivery partner integration, no background worker/queue in MVP. Webhook processing is synchronous after durable acceptance; a queue is the documented upgrade path.
 - No automatic customer identity from WhatsApp profile name; verified name is collected in-chat.
 - Admin dashboard is functional MVP, not a polished design system.
 

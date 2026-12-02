@@ -2,15 +2,15 @@ services:
   postgres:
     image: postgres:16
     environment:
-      POSTGRES_DB: frosty
-      POSTGRES_USER: frosty
-      POSTGRES_PASSWORD: frosty
+      POSTGRES_DB: oasis
+      POSTGRES_USER: oasis
+      POSTGRES_PASSWORD: oasis
     ports:
       - "5432:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U frosty -d frosty"]
+      test: ["CMD-SHELL", "pg_isready -U oasis -d oasis"]
       interval: 5s
       timeout: 5s
       retries: 10
@@ -20,7 +20,7 @@ services:
     env_file:
       - .env
     environment:
-      DATABASE_URL: postgresql+psycopg://frosty:frosty@postgres:5432/frosty
+      DATABASE_URL: postgresql+psycopg://oasis:oasis@postgres:5432/oasis
       AUTO_CREATE_SCHEMA: "false"
     ports:
       - "8000:8000"

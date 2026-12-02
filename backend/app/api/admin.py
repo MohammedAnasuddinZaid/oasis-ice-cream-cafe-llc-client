@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import time
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response
 from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -19,8 +19,10 @@ from backend.app.admin.authoring import (
 from backend.app.admin.media import save_image
 from backend.app.admin.service import audit, bump_knowledge_version
 from backend.app.ai.cag import shop_knowledge_cache
+from backend.app.bookings import service as bookings
 from backend.app.catalog.service import get_business, get_business_settings, validate_image_url
 from backend.app.config import Settings, get_settings
+from backend.app.db.models.booking import Booking, Driver
 from backend.app.db.models.catalog import Product, ProductVariant
 from backend.app.db.models.commerce import Order, OrderItem
 from backend.app.db.models.conversation import Conversation, Message
@@ -33,6 +35,7 @@ from backend.app.knowledge.gaps import list_gaps, set_resolved
 from backend.app.orders.service import ORDER_TRANSITIONS, update_order_status
 from backend.app.schemas.admin import (
     AssistPrompt,
+    BookingRescheduleRequest,
     BusinessUpdate,
     BuzzwordCreate,
     BuzzwordUpdate,
@@ -1340,6 +1343,276 @@ def bootstrap_admin(
         full_name="Store Owner",
     )
     return {"email": admin.email}
+
+
+@router.get("/dispatch")
+def dispatch_overview(
+    db: Session = Depends(get_db),
+    _admin: AdminUser = Depends(require_admin),
+) -> dict:
+    business = get_business(db)
+    assert business is not None
+    drivers = list(
+        db.scalars(
+            select(Driver)
+            .where(Driver.business_id == business.id)
+            .order_by(Driver.created_at.asc())
+        ).all()
+    )
+    return {
+        "counts": bookings.dashboard_counts(db),
+        "drivers": [bookings.driver_out(d) for d in drivers],
+    }
+
+
+@router.get("/bookings")
+def list_bookings(
+    status: str = "",
+    skip: int = 0,
+    limit: int = 20,
+    db: Session = Depends(get_db),
+    _admin: AdminUser = Depends(require_admin),
+) -> dict:
+    """Dispatch queue: every van booking with its latest state."""
+    skip, limit = _paginate(skip, limit)
+    stmt = select(Booking).order_by(Booking.created_at.desc())
+    if status:
+        stmt = stmt.where(Booking.status == status)
+    rows = db.scalars(stmt.offset(skip).limit(limit)).all()
+    items = [bookings.booking_out(db, row) for row in rows]
+    total = db.scalar(select(func.count()).select_from(Booking)) or 0
+    return {"items": items, "total": int(total), "skip": skip, "limit": limit}
+
+
+@router.get("/bookings/{booking_id}")
+def get_booking_detail(
+    booking_id: str,
+    db: Session = Depends(get_db),
+    _admin: AdminUser = Depends(require_admin),
+) -> dict:
+    booking = bookings.get_booking(db, booking_id)
+    payload = bookings.booking_out(db, booking)
+    payload["offers"] = [bookings.offer_out(o) for o in bookings.offers_for(db, booking)]
+    payload["events"] = [
+        {
+            "id": e.id,
+            "event_type": e.event_type,
+            "actor_type": e.actor_type,
+            "actor_id": e.actor_id,
+            "details": e.details,
+            "created_at": e.created_at.isoformat() if e.created_at else None,
+        }
+        for e in bookings.events_for(db, booking)
+    ]
+    payload["notifications"] = [
+        {
+            "id": n.id,
+            "recipient_type": n.recipient_type,
+            "recipient": n.recipient,
+            "channel": n.channel,
+            "purpose": n.purpose,
+            "text": n.text,
+            "status": n.status,
+            "simulated": n.simulated,
+            "created_at": n.created_at.isoformat() if n.created_at else None,
+        }
+        for n in bookings.notifications_for(db, booking)
+    ]
+    return payload
+
+
+@router.post("/bookings/{booking_id}/cancel", dependencies=[Depends(require_csrf)])
+def cancel_admin_booking(
+    booking_id: str,
+    payload: dict = Body(default_factory=dict),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+    _admin: AdminUser = Depends(require_admin),
+) -> dict:
+    booking = bookings.get_booking(db, booking_id)
+    reason = str(payload.get("reason") or "admin override")
+    bookings.cancel_booking(
+        db,
+        settings,
+        booking,
+        actor_type="admin",
+        actor_id=_admin.id,
+        reason=reason,
+        provider=None,
+    )
+    return bookings.booking_out(db, bookings.get_booking(db, booking_id))
+
+
+@router.post("/bookings/{booking_id}/reschedule", dependencies=[Depends(require_csrf)])
+def reschedule_admin_booking(
+    booking_id: str,
+    payload: BookingRescheduleRequest,
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+    _admin: AdminUser = Depends(require_admin),
+) -> dict:
+    booking = bookings.get_booking(db, booking_id)
+    outcome = bookings.reschedule_booking(
+        db,
+        settings,
+        booking,
+        event_date=payload.event_date,
+        time_slot=payload.time_slot,
+        actor_type="admin",
+        actor_id=_admin.id,
+        provider=None,
+        notify_customer_after=False,
+    )
+    return bookings.booking_out(db, outcome.booking)
+
+
+@router.post("/bookings/{booking_id}/driver/assign", dependencies=[Depends(require_csrf)])
+def assign_driver(
+    booking_id: str,
+    payload: dict = Body(default_factory=dict),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+    _admin: AdminUser = Depends(require_admin),
+) -> dict:
+    booking = bookings.get_booking(db, booking_id)
+    driver_id = str(payload.get("driver_id") or "")
+    driver = db.get(Driver, driver_id) if driver_id else None
+    if driver is None:
+        raise InvalidInput("Driver not found")
+    bookings.admin_assign_driver(db, settings, booking, driver, actor_id=_admin.id)
+    return bookings.booking_out(db, bookings.get_booking(db, booking_id))
+
+
+@router.post("/bookings/{booking_id}/driver/offer", dependencies=[Depends(require_csrf)])
+def offer_driver(
+    booking_id: str,
+    payload: dict = Body(default_factory=dict),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_settings),
+    _admin: AdminUser = Depends(require_admin),
+) -> dict:
+    """Admin manually offers availability to the customer (human intervention path)."""
+    booking = bookings.get_booking(db, booking_id)
+    if booking.status not in {
+        bookings.PENDING_DISPATCH,
+        bookings.OFFERED,
+        bookings.RESCHEDULE_REQUESTED,
+        bookings.AWAITING_CUSTOMER,
+    }:
+        raise InvalidInput("This booking is not open for an availability offer")
+    driver_id = str(payload.get("driver_id") or "")
+    driver = db.get(Driver, driver_id) if driver_id else None
+    if driver is None:
+        raise InvalidInput("Choose a driver to offer to the customer")
+    custom_text = str(payload.get("message") or "").strip() or None
+    bookings.send_availability_offer(
+        db,
+        settings,
+        booking,
+        driver,
+        actor_id=_admin.id,
+        custom_text=custom_text,
+        provider=None,
+    )
+    return bookings.booking_out(db, bookings.get_booking(db, booking_id))
+
+
+@router.post("/bookings/{booking_id}/complete", dependencies=[Depends(require_csrf)])
+def complete_admin_booking(
+    booking_id: str,
+    db: Session = Depends(get_db),
+    _admin: AdminUser = Depends(require_admin),
+) -> dict:
+    booking = bookings.get_booking(db, booking_id)
+    bookings.complete_booking(db, booking, actor_id=_admin.id)
+    return bookings.booking_out(db, bookings.get_booking(db, booking_id))
+
+
+@router.get("/drivers")
+def list_drivers(
+    db: Session = Depends(get_db),
+    _admin: AdminUser = Depends(require_admin),
+) -> dict:
+    business = get_business(db)
+    assert business is not None
+    drivers = list(
+        db.scalars(
+            select(Driver).where(Driver.business_id == business.id).order_by(Driver.created_at.asc())
+        ).all()
+    )
+    return {"items": [bookings.driver_out(d) for d in drivers]}
+
+
+@router.post("/drivers", status_code=201, dependencies=[Depends(require_csrf)])
+def create_driver_endpoint(
+    payload: dict = Body(default_factory=dict),
+    db: Session = Depends(get_db),
+    _admin: AdminUser = Depends(require_admin),
+) -> dict:
+    from backend.app.security.driver_auth import create_driver
+
+    business = get_business(db)
+    assert business is not None
+    name = str(payload.get("name") or "").strip()
+    phone = str(payload.get("phone") or "").strip()
+    password = str(payload.get("password") or "")
+    if not name or not phone or not password:
+        raise InvalidInput("Name, phone and password are required")
+    areas = payload.get("service_areas") or []
+    if isinstance(areas, str):
+        areas = [item.strip() for item in areas.split(",") if item.strip()]
+    driver = create_driver(
+        db,
+        business_id=business.id,
+        name=name,
+        phone=phone,
+        password=password,
+        email=str(payload.get("email") or "") or None,
+        vehicle_label=str(payload.get("vehicle_label") or ""),
+        service_areas=list(areas),
+    )
+    audit(
+        db,
+        _admin,
+        "driver_created",
+        target_type="driver",
+        target_id=driver.id,
+        metadata={"phone": phone},
+    )
+    db.commit()
+    return bookings.driver_out(driver)
+
+
+@router.patch("/drivers/{driver_id}", dependencies=[Depends(require_csrf)])
+def update_driver_endpoint(
+    driver_id: str,
+    payload: dict = Body(default_factory=dict),
+    db: Session = Depends(get_db),
+    _admin: AdminUser = Depends(require_admin),
+) -> dict:
+    driver = db.get(Driver, driver_id)
+    if driver is None:
+        raise NotFound("Driver not found")
+    if "active" in payload:
+        driver.active = bool(payload.get("active"))
+    if "vehicle_label" in payload:
+        driver.vehicle_label = str(payload.get("vehicle_label") or "")[:120]
+    if "service_areas" in payload:
+        areas = payload.get("service_areas") or []
+        if isinstance(areas, str):
+            areas = [item.strip() for item in areas.split(",") if item.strip()]
+        driver.service_areas = list(areas)
+    if "name" in payload:
+        driver.name = str(payload.get("name") or driver.name)[:150]
+    audit(
+        db,
+        _admin,
+        "driver_updated",
+        target_type="driver",
+        target_id=driver.id,
+    )
+    db.commit()
+    return bookings.driver_out(driver)
 
 
 __all__ = ["router"]

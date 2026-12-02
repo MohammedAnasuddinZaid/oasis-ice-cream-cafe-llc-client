@@ -22,6 +22,9 @@ class SimulatedInbound(BaseModel):
     sender: str = Field(default="demo-customer", max_length=128)
     display_name: str | None = Field(default=None, max_length=150)
     interactive_id: str | None = Field(default=None, max_length=120)
+    location_latitude: float | None = Field(default=None, ge=-90, le=90)
+    location_longitude: float | None = Field(default=None, ge=-180, le=180)
+    location_name: str | None = Field(default=None, max_length=200)
 
 
 @router.post("/inbound")
@@ -51,6 +54,15 @@ def simulate_inbound(
         message_type="interactive" if payload.interactive_id else "text",
         timestamp="0",
         interactive_id=payload.interactive_id,
+        location=(
+            {
+                "latitude": payload.location_latitude,
+                "longitude": payload.location_longitude,
+            }
+            if payload.location_latitude is not None and payload.location_longitude is not None
+            else None
+        ),
+        location_name=payload.location_name,
     )
     result = process_webhook(db, ParsedWebhook(messages=(inbound,)), settings=settings)
     query = select(OutboundMessage).where(OutboundMessage.recipient == payload.sender)
@@ -68,4 +80,76 @@ def simulate_inbound(
             {"text": r.text_preview, "simulated": r.simulated, "status": r.status}
             for r in records
         ],
+    }
+
+
+@router.get("/conversations/{sender}")
+def mock_conversation_history(
+    sender: str = "demo-customer",
+    db: Session = Depends(get_db),
+) -> dict:
+    """Return the recent simulated conversation so the local chat UI can replay it."""
+    from backend.app.catalog.service import get_business
+    from backend.app.db.models.conversation import Conversation
+    from backend.app.db.models.conversation import Message as ChatMessage
+    from backend.app.db.models.customer import Customer
+    from backend.app.db.models.platform import OutboundMessage
+
+    business = get_business(db)
+    if business is None:
+        return {"exists": False, "messages": []}
+    customer = db.scalar(
+        select(Customer).where(
+            Customer.business_id == business.id,
+            Customer.whatsapp_id == sender,
+        )
+    )
+    if customer is None:
+        return {"exists": False, "messages": []}
+    conversation = db.scalar(
+        select(Conversation).where(
+            Conversation.customer_id == customer.id, Conversation.channel == "whatsapp"
+        )
+    )
+    if conversation is None:
+        return {"exists": False, "messages": []}
+    inbound = list(
+        db.scalars(
+            select(ChatMessage)
+            .where(ChatMessage.conversation_id == conversation.id)
+            .order_by(ChatMessage.created_at.asc())
+            .limit(100)
+        ).all()
+    )
+    outbound = list(
+        db.scalars(
+            select(OutboundMessage)
+            .where(OutboundMessage.conversation_id == conversation.id)
+            .order_by(OutboundMessage.created_at.asc())
+            .limit(100)
+        ).all()
+    )
+    messages = [
+        {
+            "direction": m.direction,
+            "message_type": m.message_type,
+            "text": m.text_preview,
+            "created_at": m.created_at.isoformat() if m.created_at else None,
+        }
+        for m in inbound
+    ] + [
+        {
+            "direction": "OUTBOUND",
+            "message_type": o.message_type,
+            "text": o.text_preview,
+            "created_at": o.created_at.isoformat() if o.created_at else None,
+        }
+        for o in outbound
+    ]
+    messages.sort(key=lambda item: item["created_at"] or "")
+    return {
+        "exists": True,
+        "state": conversation.state,
+        "workflow_data": conversation.workflow_data,
+        "messages": messages,
     }

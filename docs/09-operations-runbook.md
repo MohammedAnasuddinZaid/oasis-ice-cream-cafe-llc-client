@@ -22,7 +22,7 @@
 - Status events are handled separately from customer messages.
 
 ### AI provider outage
-- Set `AI_PROVIDER=mock` or `AI_ENABLED=false`; deterministic rules continue core ordering.
+- Set `AI_PROVIDER=mock` or `AI_ENABLED=false`; deterministic booking rules continue to work (the AI only ever answered optional public questions).
 
 ### Admin locked out
 - Wait for lockout window or create/reset admin via CLI/DB with secure process.

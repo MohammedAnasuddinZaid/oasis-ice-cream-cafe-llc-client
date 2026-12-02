@@ -50,6 +50,18 @@ def _first_contact_text(value: _Value, message: dict[str, Any]) -> str:
     return ""
 
 
+def _location_payload(message: dict[str, Any]) -> tuple[dict[str, Any] | None, str | None]:
+    """Read a native WhatsApp live-location or pin payload (latitude/longitude)."""
+    location = message.get("location")
+    if not isinstance(location, dict):
+        return None, None
+    lat = location.get("latitude")
+    lng = location.get("longitude")
+    if lat is None or lng is None:
+        return None, None
+    return {"latitude": lat, "longitude": lng}, str(location.get("name") or "") or None
+
+
 def _interactive_id(message: dict[str, Any]) -> str | None:
     interactive = message.get("interactive", {}) or {}
     if interactive.get("type") == "button_reply":
@@ -98,6 +110,7 @@ def parse_webhook(payload: Any) -> ParsedWebhook:
                 msg_type = str(raw.get("type", "unknown"))
                 if msg_type not in {"text", "interactive", "button"} and msg_type not in unknown:
                     unknown.append(msg_type)
+                location, location_name = _location_payload(raw)
                 messages.append(
                     InboundMessage(
                         provider_message_id=message_id,
@@ -115,6 +128,8 @@ def parse_webhook(payload: Any) -> ParsedWebhook:
                         .get("title")
                         if msg_type == "interactive"
                         else None,
+                        location=location,
+                        location_name=location_name,
                     )
                 )
             for raw in value.statuses:

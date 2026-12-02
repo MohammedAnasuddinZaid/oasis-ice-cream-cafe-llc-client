@@ -19,6 +19,8 @@ class InboundMessage:
     phone_number_id: str | None = None
     interactive_id: str | None = None
     interactive_title: str | None = None
+    location: dict[str, Any] | None = None
+    location_name: str | None = None
 
 
 @dataclass(frozen=True)

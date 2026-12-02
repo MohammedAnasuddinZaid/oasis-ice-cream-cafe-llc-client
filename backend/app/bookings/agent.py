@@ -1,0 +1,1105 @@
+"""The Oasis booking conversation.
+
+One warm, human-sounding flow handles language, name, location, headcount, date
+and time, then hands the request to dispatch. Business state always wins: the
+assistant only promises what a driver or an admin has actually confirmed.
+"""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass, field
+from datetime import date, datetime
+from typing import Any
+from zoneinfo import ZoneInfo
+
+from sqlalchemy.orm import Session
+
+from backend.app.ai.provider import AIProvider
+from backend.app.bookings import service as bookings
+from backend.app.bookings.i18n import (
+    LANGUAGE_NAMES,
+    MESSAGES,
+    format_date_human,
+    normalize_language,
+    slot_message,
+    t,
+)
+from backend.app.bookings.location import assess_location, maps_link
+from backend.app.bookings.parsing import (
+    asks_booking_status,
+    detect_language,
+    is_greeting,
+    is_no,
+    is_yes,
+    parse_date_detail,
+    parse_headcount,
+    parse_location_input,
+    parse_name,
+    parse_time_slot,
+    wants_cancel,
+    wants_new_booking,
+    wants_reschedule,
+)
+from backend.app.catalog.service import get_business, get_business_settings
+from backend.app.conversations import service as conv
+from backend.app.db.models.conversation import Conversation
+from backend.app.db.models.customer import Customer
+from backend.app.knowledge.gaps import record_gap
+from backend.app.knowledge.service import company_answer, search_faq
+from backend.app.whatsapp.schemas import ReplyButton
+
+logger = logging.getLogger(__name__)
+
+STAGE_LANGUAGE = "language"
+STAGE_NAME = "name"
+STAGE_LOCATION = "location"
+STAGE_CONFIRM_LOCATION = "confirm_location"
+STAGE_HEADCOUNT = "headcount"
+STAGE_DATE = "date"
+STAGE_TIME = "time"
+STAGE_REVIEW = "review"
+STAGE_DONE = "done"
+STAGE_CANCEL_CONFIRM = "cancel_confirm"
+STAGE_RESCHEDULE_DATE = "reschedule_date"
+STAGE_RESCHEDULE_TIME = "reschedule_time"
+
+_LANGUAGE_WORDS = (
+    "language",
+    "speak",
+    "talk in",
+    "switch to",
+    "change language",
+    "لغة",
+    "اللغة",
+    "زبان",
+    "भाषा",
+    "ഭാഷ",
+    "மொழி",
+    "ভাষা",
+    "wika",
+)
+
+_PRICE_WORDS = (
+    "price",
+    "cost",
+    "how much",
+    "rate",
+    "charge",
+    "سعر",
+    "كم",
+    "قیمت",
+    "कीमत",
+    "விலை",
+    "দাম",
+    "presyo",
+    "magkano",
+)
+_AREA_WORDS = (
+    "area",
+    "areas",
+    "where do you",
+    "coverage",
+    "cover",
+    "deliver to",
+    "serve",
+    "منطقة",
+    "مناطق",
+    "علاقہ",
+    "इलाका",
+    "സ്ഥല",
+    "பகுதி",
+    "এলাকা",
+    "lugar",
+)
+
+
+@dataclass
+class AgentReply:
+    text: str
+    buttons: list[ReplyButton] = field(default_factory=list)
+
+
+def _today(timezone: str) -> date:
+    try:
+        return datetime.now(ZoneInfo(timezone or "Asia/Dubai")).date()
+    except (KeyError, ValueError):
+        return date.today()
+
+
+def _contains(text: str, words: tuple[str, ...]) -> bool:
+    lowered = (text or "").lower()
+    return any(word in lowered for word in words)
+
+
+def _is_language_change_request(text: str) -> bool:
+    lowered = (text or "").lower()
+    if detect_language(text) and _contains(lowered, _LANGUAGE_WORDS):
+        return True
+    return any(
+        phrase in lowered
+        for phrase in (
+            "change language",
+            "another language",
+            "different language",
+            "speak english",
+            "speak arabic",
+            "speak hindi",
+            "speak urdu",
+            "speak malayalam",
+            "speak tamil",
+            "speak bengali",
+            "speak tagalog",
+        )
+    )
+
+
+class BookingAgent:
+    def __init__(self, db: Session, ai_provider: AIProvider, settings) -> None:
+        self.db = db
+        self.settings = settings
+        self.provider = ai_provider
+        self.business = get_business(db)
+        assert self.business is not None
+        self.setting = get_business_settings(db, self.business.id)
+        self.timezone = self.business.timezone or "Asia/Dubai"
+
+    # ------------------------------------------------------------------ state
+
+    def _flow(self, conversation: Conversation) -> dict[str, Any]:
+        data = dict(conversation.workflow_data or {})
+        flow = dict(data.get("booking") or {})
+        flow.setdefault("stage", STAGE_LANGUAGE)
+        flow.setdefault("language", "")
+        flow.setdefault("name", "")
+        flow.setdefault("location", {})
+        flow.setdefault("headcount", 0)
+        flow.setdefault("date", "")
+        flow.setdefault("time", "")
+        return flow
+
+    def _save(self, conversation: Conversation, flow: dict[str, Any]) -> None:
+        data = dict(conversation.workflow_data or {})
+        data["booking"] = flow
+        conv.update_workflow_data(self.db, conversation, data)
+
+    def _stage(self, conversation: Conversation) -> str:
+        return str(self._flow(conversation).get("stage") or STAGE_LANGUAGE)
+
+    def _language(self, conversation: Conversation) -> str:
+        flow = self._flow(conversation)
+        return normalize_language(str(flow.get("language") or "en"))
+
+    # ------------------------------------------------------------- entry point
+
+    def handle(
+        self,
+        conversation: Conversation,
+        raw_text: str,
+        *,
+        interactive_id: str | None = None,
+        location: dict[str, Any] | None = None,
+    ) -> AgentReply:
+        text = (raw_text or "").strip()
+        customer = self.db.get(Customer, conversation.customer_id)
+        if customer is None:
+            return AgentReply("I could not find your chat record. Could you send a message again?")
+
+        flow = self._flow(conversation)
+        stage = str(flow.get("stage") or STAGE_LANGUAGE)
+
+        if interactive_id:
+            lowered = interactive_id.lower()
+            if any(token in lowered for token in ("yes", "confirm", "accept")):
+                text = "yes"
+            elif any(token in lowered for token in ("no", "cancel", "reject")):
+                text = "no"
+
+        # The customer can switch languages at any point without losing the draft.
+        if stage != STAGE_LANGUAGE and _is_language_change_request(text):
+            flow["stage"] = STAGE_LANGUAGE
+            flow["language"] = ""
+            self._save(conversation, flow)
+            return self._ask_language(conversation, flow)
+
+        # Known questions are answered first, then the current step is repeated.
+        if self._should_answer_question(stage, text):
+            return self._answer_question(conversation, flow, text)
+
+        if stage == STAGE_LANGUAGE:
+            return self._handle_language(conversation, flow, text, customer)
+        if stage == STAGE_NAME:
+            return self._handle_name(conversation, flow, text, customer)
+        if stage == STAGE_LOCATION:
+            return self._handle_location(conversation, flow, text, location)
+        if stage == STAGE_CONFIRM_LOCATION:
+            return self._handle_location_confirmation(conversation, flow, text, location)
+        if stage == STAGE_HEADCOUNT:
+            return self._handle_headcount(conversation, flow, text)
+        if stage == STAGE_DATE:
+            return self._handle_date(conversation, flow, text)
+        if stage == STAGE_TIME:
+            return self._handle_time(conversation, flow, text)
+        if stage == STAGE_REVIEW:
+            return self._handle_review(conversation, flow, text, customer)
+        if stage == STAGE_CANCEL_CONFIRM:
+            return self._handle_cancel_confirm(conversation, flow, text)
+        if stage == STAGE_RESCHEDULE_DATE:
+            return self._handle_reschedule_date(conversation, flow, text)
+        if stage == STAGE_RESCHEDULE_TIME:
+            return self._handle_reschedule_time(conversation, flow, text)
+        return self._handle_done(conversation, flow, text, customer)
+
+    # ---------------------------------------------------------------- language
+
+    def _ask_language(self, conversation: Conversation, flow: dict[str, Any]) -> AgentReply:
+        from backend.app.bookings.i18n import LANGUAGE_MENU
+
+        self._save(conversation, flow)
+        return AgentReply(t("en", "language_prompt", menu=LANGUAGE_MENU))
+
+    def _handle_language(
+        self,
+        conversation: Conversation,
+        flow: dict[str, Any],
+        text: str,
+        customer: Customer,
+    ) -> AgentReply:
+        code = detect_language(text)
+        if not code:
+            # A greeting always gets the language picker, never a form.
+            if not flow.get("language"):
+                return self._ask_language(conversation, flow)
+            return self._ask_language(conversation, flow)
+
+        flow["language"] = code
+        flow["stage"] = STAGE_NAME
+        self._save(conversation, flow)
+        label = LANGUAGE_NAMES.get(code, "English")
+        set_text = str(MESSAGES[code]["language_set"]).replace("{language}", label)
+        return AgentReply(set_text + "\n\n" + t(code, "ask_name"))
+
+    # -------------------------------------------------------------------- name
+
+    def _handle_name(
+        self,
+        conversation: Conversation,
+        flow: dict[str, Any],
+        text: str,
+        customer: Customer,
+    ) -> AgentReply:
+        lang = normalize_language(str(flow.get("language") or "en"))
+        name = parse_name(text)
+        if not name:
+            return AgentReply(t(lang, "ask_name"))
+        flow["name"] = name
+        flow["stage"] = STAGE_LOCATION
+        self._save(conversation, flow)
+        customer.verified_name = name
+        customer.display_name = name
+        customer.registration_status = "REGISTERED"
+        self.db.commit()
+        return AgentReply(
+            t(lang, "name_thanks", name=name) + "\n\n" + t(lang, "ask_location")
+        )
+
+    # ---------------------------------------------------------------- location
+
+    def _location_from_turn(
+        self, text: str, location: dict[str, Any] | None
+    ) -> tuple[str, float | None, float | None, str | None]:
+        lat = location.get("latitude") if location else None
+        lng = location.get("longitude") if location else None
+        address = str(location.get("address") or location.get("name") or "") if location else ""
+        maps_url = None
+        if not text and not address:
+            text = ""
+        if lat is None or lng is None:
+            parsed = parse_location_input(text)
+            lat, lng, maps_url = parsed.lat, parsed.lng, parsed.maps_url
+            if address and parsed.text:
+                address = f"{address}, {parsed.text}"
+            elif parsed.text:
+                address = parsed.text
+        else:
+            maps_url = maps_link(float(lat), float(lng))
+        return (address or text).strip(), _as_float(lat), _as_float(lng), maps_url
+
+    def _handle_location(
+        self,
+        conversation: Conversation,
+        flow: dict[str, Any],
+        text: str,
+        location: dict[str, Any] | None,
+    ) -> AgentReply:
+        lang = normalize_language(str(flow.get("language") or "en"))
+        address, lat, lng, maps_url = self._location_from_turn(text, location)
+        if not address and lat is None:
+            return AgentReply(t(lang, "ask_location_again"))
+
+        result = assess_location(
+            text=address,
+            zones=list(self.setting.delivery_zones or []),
+            lat=lat,
+            lng=lng,
+            maps_url=maps_url,
+            allow_network=self.settings.app_env != "test",
+        )
+        if result.status == "OUTSIDE_UAE":
+            return AgentReply(t(lang, "location_outside_uae") + "\n\n" + t(lang, "ask_location_again"))
+        if result.status == "UNKNOWN" or not result.address_text:
+            return AgentReply(t(lang, "ask_location_again"))
+
+        flow["location"] = {
+            "address_text": result.address_text[:1000],
+            "lat": result.lat,
+            "lng": result.lng,
+            "maps_url": result.maps_url or maps_link(result.lat, result.lng),
+            "area": result.area,
+            "serviceability": result.status,
+            "source": result.source,
+        }
+        flow["stage"] = STAGE_CONFIRM_LOCATION
+        self._save(conversation, flow)
+
+        prefix = ""
+        if result.status == "SERVICEABLE" and result.area:
+            prefix = t(lang, "location_serviceable", area=result.area) + "\n\n"
+        elif result.status == "NEEDS_REVIEW":
+            prefix = t(lang, "location_needs_review") + "\n\n"
+        return AgentReply(
+            prefix
+            + t(lang, "confirm_location", address=result.address_text)
+            + "\n\n"
+            + t(lang, "confirm_yes_hint")
+        )
+
+    def _handle_location_confirmation(
+        self,
+        conversation: Conversation,
+        flow: dict[str, Any],
+        text: str,
+        location: dict[str, Any] | None,
+    ) -> AgentReply:
+        lang = normalize_language(str(flow.get("language") or "en"))
+        if is_no(text):
+            flow["stage"] = STAGE_LOCATION
+            flow["location"] = {}
+            self._save(conversation, flow)
+            return AgentReply(t(lang, "location_corrected"))
+        if is_yes(text):
+            flow["stage"] = STAGE_HEADCOUNT
+            self._save(conversation, flow)
+            return AgentReply(t(lang, "ask_headcount"))
+        # A fresh pin or address at this point is a correction, so re-assess it.
+        if location or parse_location_input(text).maps_url or len(text.split()) >= 3:
+            flow["stage"] = STAGE_LOCATION
+            self._save(conversation, flow)
+            return self._handle_location(conversation, flow, text, location)
+        existing = flow.get("location") or {}
+        return AgentReply(
+            t(lang, "confirm_location", address=existing.get("address_text", ""))
+            + "\n\n"
+            + t(lang, "confirm_yes_hint")
+        )
+
+    # --------------------------------------------------------------- headcount
+
+    def _handle_headcount(
+        self, conversation: Conversation, flow: dict[str, Any], text: str
+    ) -> AgentReply:
+        lang = normalize_language(str(flow.get("language") or "en"))
+        value = parse_headcount(text)
+        if value is None:
+            return AgentReply(t(lang, "headcount_invalid"))
+        flow["headcount"] = value
+        flow["stage"] = STAGE_DATE
+        self._save(conversation, flow)
+        return AgentReply(t(lang, "ask_date"))
+
+    # -------------------------------------------------------------------- date
+
+    def _handle_date(
+        self, conversation: Conversation, flow: dict[str, Any], text: str
+    ) -> AgentReply:
+        lang = normalize_language(str(flow.get("language") or "en"))
+        result = parse_date_detail(text, _today(self.timezone))
+        if not result.value:
+            hint = t(lang, "date_invalid")
+            if result.reason == "past":
+                hint = t(lang, "date_invalid") + "\n\n" + t(lang, "ask_date")
+            return AgentReply(hint)
+        flow["date"] = result.value
+        flow["stage"] = STAGE_TIME
+        self._save(conversation, flow)
+        return AgentReply(
+            t(lang, "ask_time", slots=slot_message(lang)) + "\n\n" + t(lang, "confirm_yes_hint")
+        )
+
+    # -------------------------------------------------------------------- time
+
+    def _handle_time(
+        self, conversation: Conversation, flow: dict[str, Any], text: str
+    ) -> AgentReply:
+        lang = normalize_language(str(flow.get("language") or "en"))
+        slot = parse_time_slot(text)
+        if not slot:
+            return AgentReply(t(lang, "time_invalid") + "\n\n" + t(lang, "ask_time", slots=slot_message(lang)))
+        flow["time"] = slot
+        flow["stage"] = STAGE_REVIEW
+        self._save(conversation, flow)
+        return AgentReply(self._review_text(flow) + "\n\n" + t(lang, "confirm_yes_hint"))
+
+    # ------------------------------------------------------------------ review
+
+    def _review_text(self, flow: dict[str, Any]) -> str:
+        lang = normalize_language(str(flow.get("language") or "en"))
+        location = flow.get("location") or {}
+        lines = [
+            t(lang, "review_header"),
+            f"• {t(lang, 'summary_name')}: {flow.get('name', '')}",
+            f"• {t(lang, 'summary_location')}: {location.get('address_text', '')}",
+            f"• {t(lang, 'summary_headcount')}: {flow.get('headcount', 0)}",
+            f"• {t(lang, 'summary_date')}: {format_date_human(str(flow.get('date', '')), lang)}",
+            f"• {t(lang, 'summary_time')}: {_slot_label(lang, str(flow.get('time', '')))}",
+            "",
+            t(lang, "review_footer"),
+        ]
+        return "\n".join(lines)
+
+    def _handle_review(
+        self,
+        conversation: Conversation,
+        flow: dict[str, Any],
+        text: str,
+        customer: Customer,
+    ) -> AgentReply:
+        lang = normalize_language(str(flow.get("language") or "en"))
+
+        if wants_cancel(text):
+            self._reset_draft(conversation, flow)
+            return AgentReply(
+                "No problem at all — I've stopped this request. Nothing has been booked. "
+                "Whenever you'd like to try again, I'm right here. 🍦"
+            )
+        if is_no(text):
+            flow["stage"] = STAGE_LOCATION if not flow.get("location") else STAGE_DATE
+            self._save(conversation, flow)
+            return AgentReply(t(lang, "change_what"))
+        if is_yes(text):
+            return self._submit(conversation, flow, customer)
+
+        # Natural corrections: "make it 40 guests", "actually 30 December", "different address".
+        correction_words = (
+            "address",
+            "location",
+            "villa",
+            "house",
+            "area",
+            "مكان",
+            "عنوان",
+            "پتہ",
+            "पता",
+            "വിലാസം",
+            "முகவரி",
+            "ঠিকানা",
+            "address",
+        )
+        if _contains(text, correction_words):
+            flow["stage"] = STAGE_LOCATION
+            self._save(conversation, flow)
+            return AgentReply(t(lang, "ask_location_again"))
+        headcount = parse_headcount(text)
+        if headcount is not None:
+            flow["headcount"] = headcount
+            self._save(conversation, flow)
+            return AgentReply(self._review_text(flow) + "\n\n" + t(lang, "confirm_yes_hint"))
+        date_result = parse_date_detail(text, _today(self.timezone))
+        if date_result.value:
+            flow["date"] = date_result.value
+            self._save(conversation, flow)
+            return AgentReply(self._review_text(flow) + "\n\n" + t(lang, "confirm_yes_hint"))
+        slot = parse_time_slot(text)
+        if slot:
+            flow["time"] = slot
+            self._save(conversation, flow)
+            return AgentReply(self._review_text(flow) + "\n\n" + t(lang, "confirm_yes_hint"))
+        return AgentReply(t(lang, "not_understood", hint=t(lang, "change_what")))
+
+    def _submit(
+        self,
+        conversation: Conversation,
+        flow: dict[str, Any],
+        customer: Customer,
+    ) -> AgentReply:
+        lang = normalize_language(str(flow.get("language") or "en"))
+        missing = [
+            key
+            for key in ("name", "headcount", "date", "time")
+            if not flow.get(key)
+        ]
+        if not (flow.get("location") or {}).get("address_text"):
+            missing.append("location")
+        if missing:
+            next_stage = {
+                "name": STAGE_NAME,
+                "location": STAGE_LOCATION,
+                "headcount": STAGE_HEADCOUNT,
+                "date": STAGE_DATE,
+                "time": STAGE_TIME,
+            }[missing[0]]
+            flow["stage"] = next_stage
+            self._save(conversation, flow)
+            prompt = {
+                STAGE_NAME: t(lang, "ask_name"),
+                STAGE_LOCATION: t(lang, "ask_location"),
+                STAGE_HEADCOUNT: t(lang, "ask_headcount"),
+                STAGE_DATE: t(lang, "ask_date"),
+                STAGE_TIME: t(lang, "ask_time", slots=slot_message(lang)),
+            }[next_stage]
+            return AgentReply(prompt)
+
+        location = flow.get("location") or {}
+        business = self.business
+        assert business is not None
+        draft = bookings.DraftBooking(
+            customer_name=str(flow.get("name") or customer.verified_name or "Customer"),
+            language=lang,
+            phone_number=customer.phone_number or customer.whatsapp_id or "",
+            address_text=str(location.get("address_text") or ""),
+            location_lat=_as_float(location.get("lat")),
+            location_lng=_as_float(location.get("lng")),
+            maps_url=location.get("maps_url"),
+            location_source=str(location.get("source") or "manual"),
+            area=str(location.get("area") or ""),
+            serviceability=str(location.get("serviceability") or "UNKNOWN"),
+            headcount=int(flow.get("headcount") or 0),
+            event_date=str(flow.get("date") or ""),
+            time_slot=str(flow.get("time") or ""),
+            customer_note=str(flow.get("note") or ""),
+        )
+        outcome = bookings.submit_booking(
+            self.db,
+            self.settings,
+            business=business,
+            customer=customer,
+            conversation=conversation,
+            draft=draft,
+            notify_customer_immediately=False,
+        )
+        booking = outcome.booking
+        flow["stage"] = STAGE_DONE
+        flow["booking_id"] = booking.id
+        self._save(conversation, flow)
+
+        if outcome.offered_driver is not None:
+            return AgentReply(
+                t(lang, "submitted_pending", name=booking.customer_name)
+            )
+        return AgentReply(
+            t(
+                lang,
+                "submitted_no_driver",
+                name=booking.customer_name,
+                date=format_date_human(booking.event_date, lang),
+                time=_slot_label(lang, booking.time_slot),
+            )
+        )
+
+    # -------------------------------------------------------------- after submit
+
+    def _latest_or_active(self, conversation: Conversation):
+        active = bookings.latest_active_booking(self.db, conversation.id)
+        if active is not None:
+            return active
+        return bookings.latest_booking_for_conversation(self.db, conversation.id)
+
+    def _handle_done(
+        self,
+        conversation: Conversation,
+        flow: dict[str, Any],
+        text: str,
+        customer: Customer,
+    ) -> AgentReply:
+        lang = normalize_language(str(flow.get("language") or "en"))
+        booking = self._latest_or_active(conversation)
+
+        if wants_new_booking(text):
+            reset = self._reset_draft(conversation, flow)
+            reset["stage"] = STAGE_LOCATION
+            self._save(conversation, reset)
+            new_booking_text = t(lang, "new_booking")
+            return AgentReply(
+                new_booking_text.replace(new_booking_text.split("—")[-1], t(lang, "ask_location"))
+            )
+
+        if booking is not None and wants_cancel(text):
+            if booking.status in bookings.CLOSED_STATUSES:
+                return AgentReply(t(lang, "status_cancelled", ref=booking.reference))
+            flow["stage"] = STAGE_CANCEL_CONFIRM
+            flow["target_booking_id"] = booking.id
+            self._save(conversation, flow)
+            return AgentReply(
+                t(
+                    lang,
+                    "cancel_confirm",
+                    ref=booking.reference,
+                    date=format_date_human(booking.event_date, lang),
+                    time=_slot_label(lang, booking.time_slot),
+                )
+                + "\n\n"
+                + t(lang, "cancel_hint")
+            )
+
+        if booking is not None and wants_reschedule(text):
+            flow["stage"] = STAGE_RESCHEDULE_DATE
+            flow["target_booking_id"] = booking.id
+            self._save(conversation, flow)
+            return AgentReply(t(lang, "ask_reschedule_date", ref=booking.reference))
+
+        if booking is not None and booking.status == bookings.AWAITING_CUSTOMER:
+            if is_yes(text):
+                if bookings.confirm_availability(
+                    self.db,
+                    self.settings,
+                    booking,
+                    actor_type="customer",
+                    actor_id=customer.id,
+                    notify=False,
+                ):
+                    driver = bookings.booking_driver(self.db, booking)
+                    return AgentReply(
+                        t(
+                            lang,
+                            "availability_confirmed",
+                            name=booking.customer_name,
+                            driver=driver.name if driver else "our driver",
+                            date=format_date_human(booking.event_date, lang),
+                            time=_slot_label(lang, booking.time_slot),
+                        )
+                    )
+            if is_no(text):
+                flow["stage"] = STAGE_RESCHEDULE_DATE
+                flow["target_booking_id"] = booking.id
+                self._save(conversation, flow)
+                return AgentReply(t(lang, "ask_reschedule_date", ref=booking.reference))
+
+        if booking is not None and (
+            asks_booking_status(text)
+            or _contains(
+                text,
+                (
+                    "my booking",
+                    "booking status",
+                    "any update",
+                    "حجزي",
+                    "حالة",
+                    "بکنگ",
+                    "बुकिंग",
+                    "ബുക്കിംഗ്",
+                    "புக்கிங்",
+                    "বুকিং",
+                    "booking ko",
+                ),
+            )
+        ):
+            return AgentReply(self._status_text(booking, lang))
+
+        if booking is not None and is_yes(text) and booking.status == bookings.CONFIRMED:
+            return AgentReply(t(lang, "thanks", name=booking.customer_name))
+
+        if is_greeting(text) and flow.get("name"):
+            return AgentReply(t(lang, "greeting_return", name=flow["name"]))
+
+        # A bare date/time after a booking is a natural reschedule.
+        if booking is not None and booking.status not in bookings.CLOSED_STATUSES:
+            date_result = parse_date_detail(text, _today(self.timezone))
+            if date_result.value:
+                flow["stage"] = STAGE_RESCHEDULE_TIME
+                flow["target_booking_id"] = booking.id
+                flow["pending_date"] = date_result.value
+                self._save(conversation, flow)
+                return AgentReply(
+                    t(lang, "ask_reschedule_time", date=format_date_human(date_result.value, lang))
+                )
+            slot = parse_time_slot(text)
+            if slot:
+                flow["stage"] = STAGE_RESCHEDULE_DATE
+                flow["target_booking_id"] = booking.id
+                flow["pending_time"] = slot
+                self._save(conversation, flow)
+                return AgentReply(t(lang, "ask_reschedule_date", ref=booking.reference))
+
+        if is_greeting(text):
+            return AgentReply(t(lang, "greeting"))
+
+        return AgentReply(
+            t(lang, "not_understood", hint=t(lang, "ask_anything_else"))
+        )
+
+    def _status_text(self, booking, lang: str) -> str:
+        from backend.app.bookings.service import booking_driver
+
+        driver = booking_driver(self.db, booking)
+        if booking.status == bookings.CONFIRMED:
+            return t(
+                lang,
+                "status_confirmed",
+                ref=booking.reference,
+                driver=driver.name if driver else "our driver",
+                date=format_date_human(booking.event_date, lang),
+                time=_slot_label(lang, booking.time_slot),
+            )
+        if booking.status in bookings.CLOSED_STATUSES:
+            return t(lang, "status_cancelled", ref=booking.reference)
+        if booking.status == bookings.AWAITING_CUSTOMER:
+            return t(
+                lang,
+                "status_awaiting",
+                date=format_date_human(booking.event_date, lang),
+                time=_slot_label(lang, booking.time_slot),
+                ref=booking.reference,
+            )
+        return t(
+            lang,
+            "status_pending",
+            ref=booking.reference,
+            date=format_date_human(booking.event_date, lang),
+            time=_slot_label(lang, booking.time_slot),
+        )
+
+    # ------------------------------------------------------------------ cancel
+
+    def _handle_cancel_confirm(
+        self, conversation: Conversation, flow: dict[str, Any], text: str
+    ) -> AgentReply:
+        lang = normalize_language(str(flow.get("language") or "en"))
+        booking = self._target_booking(conversation, flow)
+        if booking is None:
+            self._reset_stage(conversation, flow, STAGE_DONE)
+            return AgentReply(t(lang, "booking_not_found"))
+        if is_yes(text):
+            bookings.cancel_booking(
+                self.db,
+                self.settings,
+                booking,
+                actor_type="customer",
+                actor_id=conversation.customer_id,
+                reason="customer request in chat",
+                notify=False,
+            )
+            self._reset_stage(conversation, flow, STAGE_DONE)
+            return AgentReply(
+                t(lang, "cancelled", name=booking.customer_name, ref=booking.reference)
+            )
+        self._reset_stage(conversation, flow, STAGE_DONE)
+        return AgentReply(t(lang, "ask_anything_else"))
+
+    # -------------------------------------------------------------- reschedule
+
+    def _handle_reschedule_date(
+        self, conversation: Conversation, flow: dict[str, Any], text: str
+    ) -> AgentReply:
+        lang = normalize_language(str(flow.get("language") or "en"))
+        booking = self._target_booking(conversation, flow)
+        if booking is None:
+            self._reset_stage(conversation, flow, STAGE_DONE)
+            return AgentReply(t(lang, "booking_not_found"))
+        if wants_cancel(text):
+            self._reset_stage(conversation, flow, STAGE_DONE)
+            return AgentReply(t(lang, "ask_anything_else"))
+        result = parse_date_detail(text, _today(self.timezone))
+        if not result.value:
+            return AgentReply(t(lang, "ask_reschedule_date", ref=booking.reference))
+        flow["pending_date"] = result.value
+        flow["stage"] = STAGE_RESCHEDULE_TIME
+        self._save(conversation, flow)
+        return AgentReply(
+            t(lang, "ask_reschedule_time", date=format_date_human(result.value, lang))
+            + "\n\n"
+            + t(lang, "confirm_yes_hint")
+        )
+
+    def _handle_reschedule_time(
+        self, conversation: Conversation, flow: dict[str, Any], text: str
+    ) -> AgentReply:
+        lang = normalize_language(str(flow.get("language") or "en"))
+        booking = self._target_booking(conversation, flow)
+        if booking is None:
+            self._reset_stage(conversation, flow, STAGE_DONE)
+            return AgentReply(t(lang, "booking_not_found"))
+        slot = parse_time_slot(text)
+        if not slot:
+            date_value = str(flow.get("pending_date") or booking.event_date)
+            return AgentReply(
+                t(lang, "time_invalid")
+                + "\n\n"
+                + t(lang, "ask_reschedule_time", date=format_date_human(date_value, lang))
+            )
+        new_date = str(flow.get("pending_date") or booking.event_date)
+        bookings.reschedule_booking(
+            self.db,
+            self.settings,
+            booking,
+            event_date=new_date,
+            time_slot=slot,
+            actor_type="customer",
+            actor_id=conversation.customer_id,
+            notify_customer_after=False,
+        )
+        self._reset_stage(conversation, flow, STAGE_DONE)
+        return AgentReply(
+            t(
+                lang,
+                "reschedule_done",
+                name=booking.customer_name,
+                ref=booking.reference,
+                date=format_date_human(new_date, lang),
+                time=_slot_label(lang, slot),
+            )
+        )
+
+    def _target_booking(self, conversation: Conversation, flow: dict[str, Any]):
+        booking_id = str(flow.get("target_booking_id") or flow.get("booking_id") or "")
+        if booking_id:
+            try:
+                return bookings.get_booking(self.db, booking_id)
+            except Exception:
+                pass
+        return self._latest_or_active(conversation)
+
+    # ------------------------------------------------------------------ helpers
+
+    def _reset_draft(self, conversation: Conversation, flow: dict[str, Any]) -> dict[str, Any]:
+        kept = {
+            "stage": flow.get("stage", STAGE_DONE),
+            "language": flow.get("language", "en"),
+            "name": flow.get("name", ""),
+            "location": {},
+            "headcount": 0,
+            "date": "",
+            "time": "",
+            "booking_id": flow.get("booking_id", ""),
+        }
+        self._save(conversation, kept)
+        return kept
+
+    def _reset_stage(
+        self, conversation: Conversation, flow: dict[str, Any], stage: str
+    ) -> None:
+        flow["stage"] = stage
+        flow.pop("target_booking_id", None)
+        flow.pop("pending_date", None)
+        flow.pop("pending_time", None)
+        self._save(conversation, flow)
+
+    def _should_answer_question(self, stage: str, text: str) -> bool:
+        if not text or len(text.split()) < 2:
+            return False
+        if stage == STAGE_LANGUAGE:
+            return False
+        if asks_booking_status(text):
+            return False
+        if is_yes(text) or is_no(text) or wants_cancel(text) or wants_reschedule(text):
+            return False
+        if parse_location_input(text).maps_url:
+            return False
+        if parse_headcount(text) is not None and len(text.split()) <= 3:
+            return False
+        if parse_date_detail(text, _today(self.timezone)).value:
+            return False
+        if parse_time_slot(text):
+            return False
+        return _has_question_shape(text) or _contains(text, _PRICE_WORDS + _AREA_WORDS)
+
+    def _answer_question(
+        self, conversation: Conversation, flow: dict[str, Any], text: str
+    ) -> AgentReply:
+        lang = normalize_language(str(flow.get("language") or "en"))
+        answer = self._knowledge_answer(text)
+        if not answer:
+            answer = self._ai_answer(text)
+        if answer:
+            prompt = self._current_prompt(conversation, flow, lang)
+            return AgentReply(answer + ("\n\n" + prompt if prompt else ""))
+        business = self.business
+        assert business is not None
+        record_gap(self.db, business.id, text)
+        prompt = self._current_prompt(conversation, flow, lang)
+        return AgentReply(
+            t(lang, "fallback_unknown") + ("\n\n" + prompt if prompt else "")
+        )
+
+    def _knowledge_answer(self, text: str) -> str | None:
+        lowered = text.lower()
+        if _contains(lowered, _PRICE_WORDS):
+            return (
+                "Every celebration is a little different, so our team gives you a clear quote before "
+                "anything is confirmed — no surprises. If you tell me the date, time and guest count, "
+                "I'll get your request to them. 🍦"
+            )
+        if _contains(lowered, _AREA_WORDS):
+            zones = [
+                str(zone.get("name"))
+                for zone in (self.setting.delivery_zones or [])
+                if zone.get("enabled", True)
+            ]
+            if zones:
+                return (
+                    "We bring the van across Abu Dhabi and the surrounding areas, including: "
+                    + ", ".join(zones)
+                    + ". Share your location pin or address and I'll check it honestly for you."
+                )
+        business = self.business
+        assert business is not None
+        answer = company_answer(business, self.setting, text)
+        if answer:
+            return answer
+        return search_faq(self.db, business.id, text)
+
+    def _ai_answer(self, text: str) -> str | None:
+        """Optional, grounded fallback. Never used to invent availability or policy."""
+        if (
+            not self.settings.ai_enabled
+            or self.settings.ai_provider != "openai_compatible"
+            or self.provider.name == "offline-rules"
+        ):
+            return None
+        zones = ", ".join(
+            str(zone.get("name"))
+            for zone in (self.setting.delivery_zones or [])
+            if zone.get("enabled", True)
+        )
+        system_prompt = (
+            "You are the warm WhatsApp assistant for Oasis Ice Cream Cafe LLC in the UAE. "
+            "Answer ONLY from the supplied business facts. Never invent prices, availability, "
+            "booking state or policies. If the facts do not contain the answer, return an empty answer. "
+            "Answer in the customer's language when possible. Keep it under 3 short sentences."
+        )
+        business = self.business
+        assert business is not None
+        facts = (
+            f"Business: {business.name}\n"
+            f"Description: {business.description}\n"
+            f"Address: {business.address}\n"
+            f"Contact: {business.contact_phone} / {business.contact_email}\n"
+            f"Service areas: {zones}\n"
+            f"Cancellation policy: {self.setting.cancellation_policy}\n"
+            f"Support: {self.setting.support_instructions}\n"
+        )
+        tool = {
+            "name": "answer_question",
+            "description": "Return a grounded answer, or an empty answer when unsure.",
+            "parameters": {
+                "type": "object",
+                "properties": {"answer": {"type": "string"}},
+                "required": ["answer"],
+            },
+        }
+        try:
+            decision = self.provider.generate_decision(
+                system_prompt=system_prompt,
+                user_prompt=f"Business facts:\n{facts}\n\nCustomer question: {text}",
+                tools=[tool],
+                model=self.settings.ai_model,
+                timeout_seconds=self.settings.ai_request_timeout_seconds,
+                max_output_tokens=250,
+            )
+        except Exception:
+            logger.warning("booking_ai_fallback_failed")
+            return None
+        answer = str(decision.arguments.get("answer", "")).strip()
+        if not answer or answer.lower() in {"unknown", "i don't know", "no answer"}:
+            return None
+        return answer
+
+    def _current_prompt(
+        self, conversation: Conversation, flow: dict[str, Any], lang: str
+    ) -> str:
+        stage = str(flow.get("stage") or STAGE_DONE)
+        prompts = {
+            STAGE_NAME: t(lang, "ask_name"),
+            STAGE_LOCATION: t(lang, "ask_location"),
+            STAGE_CONFIRM_LOCATION: t(
+                lang,
+                "confirm_location",
+                address=(flow.get("location") or {}).get("address_text", ""),
+            ),
+            STAGE_HEADCOUNT: t(lang, "ask_headcount"),
+            STAGE_DATE: t(lang, "ask_date"),
+            STAGE_TIME: t(lang, "ask_time", slots=slot_message(lang)),
+            STAGE_REVIEW: self._review_text(flow),
+            STAGE_CANCEL_CONFIRM: t(lang, "cancel_hint"),
+            STAGE_RESCHEDULE_DATE: t(lang, "ask_date"),
+            STAGE_RESCHEDULE_TIME: t(lang, "ask_time", slots=slot_message(lang)),
+        }
+        return prompts.get(stage, "")
+
+
+def _as_float(value: Any) -> float | None:
+    try:
+        return float(value) if value is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _slot_label(lang: str, slot: str) -> str:
+    from backend.app.bookings.service import slot_label
+
+    return slot_label(lang, slot)
+
+
+def _has_question_shape(text: str) -> bool:
+    lowered = text.lower()
+    if "?" in lowered or "؟" in lowered:
+        return True
+    starters = (
+        "what",
+        "where",
+        "when",
+        "why",
+        "how",
+        "who",
+        "which",
+        "do you",
+        "can you",
+        "is there",
+        "are you",
+        "tell me",
+        "price",
+        "cost",
+        "menu",
+        "open",
+        "contact",
+        "deliver",
+        "coverage",
+        # Arabic / Urdu / Hindi / Malayalam / Tamil / Bengali / Tagalog
+        "ما",
+        "هل",
+        "كم",
+        "أين",
+        "متى",
+        "كيف",
+        "کیا",
+        "کہاں",
+        "کب",
+        "क्या",
+        "कहाँ",
+        "कब",
+        "कैसे",
+        "कितना",
+        "എന്ത",
+        "എവിടെ",
+        "എപ്പോൾ",
+        "என்ன",
+        "எங்கே",
+        "எப்போது",
+        "কী",
+        "কোথায়",
+        "কখন",
+        "ano",
+        "saan",
+        "kailan",
+        "magkano",
+    )
+    return any(lowered.startswith(starter) for starter in starters)

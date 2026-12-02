@@ -11,7 +11,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from backend.app import __version__
-from backend.app.api import admin, health, media, mock, pages, webhooks
+from backend.app.api import admin, driver, health, media, mock, pages, webhooks
 from backend.app.config import get_settings
 from backend.app.db.session import init_schema
 from backend.app.errors import AppError
@@ -42,9 +42,12 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(
-    title="Frosty Scoops WhatsApp Agent",
+    title="Oasis Ice Cream Cafe — WhatsApp Van Booking",
     version=__version__,
-    description="WhatsApp ice cream ordering assistant. Mock mode requires no external credentials.",
+    description=(
+        "WhatsApp ice-cream-van booking assistant with admin dispatch and a driver "
+        "accept/reject portal. Mock mode requires no external credentials."
+    ),
     lifespan=lifespan,
 )
 
@@ -88,5 +91,6 @@ app.include_router(health.router)
 app.include_router(webhooks.router)
 app.include_router(mock.router)
 app.include_router(admin.router)
+app.include_router(driver.router)
 app.include_router(media.router)
 app.include_router(pages.router)

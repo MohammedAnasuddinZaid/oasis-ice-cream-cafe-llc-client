@@ -28,16 +28,28 @@ def chat_page(request: Request):
     return _templates.TemplateResponse(request, "chat.html", {})
 
 
+@router.get("/driver", response_class=HTMLResponse)
+def driver_page(request: Request, settings: Settings = Depends(get_settings)):
+    return _templates.TemplateResponse(
+        request,
+        "driver.html",
+        {"app_name": settings.app_name, "is_production": settings.is_production},
+    )
+
+
 @router.get("/", response_class=HTMLResponse)
 def home(request: Request):
     return HTMLResponse(
-        "<!doctype html><meta charset='utf-8'><title>Frosty Scoops Agent</title>"
+        "<!doctype html><meta charset='utf-8'><title>Oasis Ice Cream Cafe</title>"
         "<body style='font-family:system-ui;padding:2rem'>"
-        "<h1>Frosty Scoops WhatsApp Agent</h1>"
+        "<h1>Oasis Ice Cream Cafe LLC — Van Booking</h1>"
+        "<p>Book our ice-cream van for your celebration over WhatsApp.</p>"
         "<p>Operational endpoints: <a href='/health/live'>/health/live</a>, "
         "<a href='/health/ready'>/health/ready</a>, <a href='/docs'>/docs</a>.</p>"
-        "<p>Staff dashboard: <a href='/admin'>/admin</a></p>"
+        "<p>Dispatch dashboard: <a href='/admin'>/admin</a></p>"
+        "<p>Driver portal: <a href='/driver'>/driver</a></p>"
         "<p>Local chat (simulated WhatsApp): <a href='/chat'>/chat</a></p>"
-        "<p>Customer conversations happen in WhatsApp. Local simulation: <code>POST /api/mock/inbound</code>.</p>"
+        "<p>Customer conversations happen in WhatsApp. Local simulation: "
+        "<code>POST /api/mock/inbound</code>.</p>"
         "</body>"
     )
