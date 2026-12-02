@@ -8,6 +8,7 @@ assistant only promises what a driver or an admin has actually confirmed.
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from typing import Any
@@ -28,6 +29,7 @@ from backend.app.bookings.i18n import (
 from backend.app.bookings.location import assess_location, maps_link
 from backend.app.bookings.parsing import (
     asks_booking_status,
+    change_target,
     detect_language,
     is_greeting,
     is_no,
@@ -38,6 +40,7 @@ from backend.app.bookings.parsing import (
     parse_name,
     parse_time_slot,
     wants_cancel,
+    wants_change,
     wants_new_booking,
     wants_reschedule,
 )
@@ -111,6 +114,21 @@ _AREA_WORDS = (
     "பகுதி",
     "এলাকা",
     "lugar",
+)
+
+_FIELD_SUMMARY_KEYS = {
+    "name": "summary_name",
+    "location": "summary_location",
+    "headcount": "summary_headcount",
+    "date": "summary_date",
+    "time": "summary_time",
+}
+
+# Short conversational fillers that must not be mistaken for a place or a change.
+_NON_PLACE_STARTS = (
+    "thanks", "thank", "ok", "okay", "great", "lovely", "perfect", "nice",
+    "good", "cool", "sounds", "bye", "see", "yes", "no", "sure", "hello",
+    "hi", "hey", "please", "sorry", "wow", "awesome", "amazing", "cheers",
 )
 
 
@@ -222,6 +240,13 @@ class BookingAgent:
             self._save(conversation, flow)
             return self._ask_language(conversation, flow)
 
+        # Anything can be changed naturally at any point — during the draft or
+        # long after a booking was confirmed. No commands required.
+        if stage != STAGE_LANGUAGE and not wants_cancel(text) and not wants_new_booking(text):
+            adjusted = self._handle_adjustment(conversation, flow, text, customer, location)
+            if adjusted is not None:
+                return adjusted
+
         # Known questions are answered first, then the current step is repeated.
         if self._should_answer_question(stage, text):
             return self._answer_question(conversation, flow, text)
@@ -248,7 +273,7 @@ class BookingAgent:
             return self._handle_reschedule_date(conversation, flow, text)
         if stage == STAGE_RESCHEDULE_TIME:
             return self._handle_reschedule_time(conversation, flow, text)
-        return self._handle_done(conversation, flow, text, customer)
+        return self._handle_done(conversation, flow, text, customer, location)
 
     # ---------------------------------------------------------------- language
 
@@ -291,7 +316,7 @@ class BookingAgent:
         lang = normalize_language(str(flow.get("language") or "en"))
         name = parse_name(text)
         if not name:
-            return AgentReply(t(lang, "ask_name"))
+            return AgentReply(t(lang, "name_invalid"))
         flow["name"] = name
         flow["stage"] = STAGE_LOCATION
         self._save(conversation, flow)
@@ -302,6 +327,336 @@ class BookingAgent:
         return AgentReply(
             t(lang, "name_thanks", name=name) + "\n\n" + t(lang, "ask_location")
         )
+
+    # -------------------------------------------------------------- adjustments
+
+    def _handle_adjustment(
+        self,
+        conversation: Conversation,
+        flow: dict[str, Any],
+        text: str,
+        customer: Customer,
+        location: dict[str, Any] | None,
+    ) -> AgentReply | None:
+        """Apply a natural mid-conversation or post-booking correction.
+
+        Returns None when the message is not a correction, so the normal stage
+        handler can treat it as an answer.
+        """
+        stage = str(flow.get("stage") or STAGE_LANGUAGE)
+        if stage in (STAGE_CANCEL_CONFIRM, STAGE_RESCHEDULE_DATE, STAGE_RESCHEDULE_TIME):
+            return None
+
+        pending = str(flow.get("change_pending") or "")
+        intent = wants_change(text) or bool(pending)
+        if not intent:
+            return None
+
+        lang = normalize_language(str(flow.get("language") or "en"))
+        target = pending or change_target(text)
+        changes, location_change, location_error = self._extract_changes(
+            text, location, target, intent
+        )
+        if location_change:
+            changes["location"] = location_change
+        if location_error == "outside":
+            return AgentReply(
+                t(lang, "location_outside_uae") + "\n\n" + t(lang, "ask_location_again")
+            )
+        if location_error == "unknown":
+            return AgentReply(t(lang, "ask_location_again"))
+
+        if not changes:
+            if target:
+                return self._ask_for_change(conversation, flow, target)
+            return None
+
+        if stage == STAGE_DONE:
+            return self._apply_booking_changes(conversation, flow, customer, changes)
+        return self._apply_draft_changes(conversation, flow, customer, changes)
+
+    def _extract_changes(
+        self,
+        text: str,
+        location: dict[str, Any] | None,
+        target: str | None,
+        intent: bool,
+    ) -> tuple[dict[str, Any], dict[str, Any] | None, str | None]:
+        """Pull the new values out of a correction sentence."""
+        if not intent and not target:
+            return {}, None, None
+
+        changes: dict[str, Any] = {}
+        people_words = bool(
+            re.search(
+                r"\b(?:people|guests?|persons?|pax|of us|headcount)\b",
+                text,
+                flags=re.IGNORECASE,
+            )
+        )
+        slot = parse_time_slot(text)
+        date_result = parse_date_detail(text, _today(self.timezone))
+        headcount = parse_headcount(text)
+
+        if target == "name" or re.search(
+            r"\b(?:call me|my name|name is|name to)\b", text, flags=re.IGNORECASE
+        ):
+            candidate = parse_name(text)
+            if candidate:
+                changes["name"] = candidate
+
+        if slot and (target in (None, "time") or intent):
+            changes["time"] = slot
+        if date_result.value and (target in (None, "date") or intent):
+            changes["date"] = date_result.value
+        if (
+            headcount is not None
+            and target != "location"
+            and (
+                target == "headcount"
+                or people_words
+                or (slot is None and not date_result.value)
+            )
+            and "date" not in changes
+        ):
+            changes["headcount"] = headcount
+
+        wants_location = (
+            target == "location"
+            or bool(location)
+            or bool(parse_location_input(text).maps_url)
+        )
+        if wants_location:
+            value = self._clean_location_value(text)
+            if value or location:
+                address, lat, lng, maps_url = self._location_from_turn(value, location)
+                if address or lat is not None:
+                    result = assess_location(
+                        text=address,
+                        zones=list(self.setting.delivery_zones or []),
+                        lat=lat,
+                        lng=lng,
+                        maps_url=maps_url,
+                        allow_network=self.settings.app_env != "test",
+                    )
+                    if result.status == "OUTSIDE_UAE":
+                        return {}, None, "outside"
+                    if result.status == "UNKNOWN" or not result.address_text:
+                        return {}, None, "unknown"
+                    return changes, {
+                        "address_text": result.address_text[:1000],
+                        "lat": result.lat,
+                        "lng": result.lng,
+                        "maps_url": result.maps_url or maps_link(result.lat, result.lng),
+                        "area": result.area,
+                        "serviceability": result.status,
+                        "source": result.source,
+                    }, None
+
+        return changes, None, None
+
+    def _clean_location_value(self, text: str) -> str:
+        value = " ".join((text or "").split())
+        if not value:
+            return ""
+        patterns = (
+            r"^(?:please\s+)?(?:change|update|edit|modify|correct|fix|move)\s+"
+            r"(?:my\s+|the\s+)?(?:location|address|place|venue)\s*(?:to|is|as|:)?\s*",
+            r"^(?:actually|instead|wait|sorry|no|ok(?:ay)?|well|so|and)[,\s]+",
+            r"^(?:the\s+)?(?:location|address|place|venue)\s+(?:is|should be|to)\s+",
+            r"^(?:move\s+it\s+to|change\s+it\s+to)\s+",
+            r"^(?:change|update)\s+(?:it\s+)?to\s+",
+            r"^(?:wrong|not right)\b[,\s]*(?:it'?s|its|it is)?\s*",
+        )
+        for pattern in patterns:
+            value = re.sub(pattern, "", value, flags=re.IGNORECASE).strip(" ,.-")
+        value = re.sub(
+            r"\s+(?:please|thanks|thank you|ok(?:ay)?|right|correct|works?|work|good|fine)"
+            r"\s*[?.!]*$",
+            "",
+            value,
+            flags=re.IGNORECASE,
+        ).strip(" ,.-")
+        return value
+
+    def _ask_for_change(
+        self, conversation: Conversation, flow: dict[str, Any], target: str
+    ) -> AgentReply:
+        lang = normalize_language(str(flow.get("language") or "en"))
+        flow["change_pending"] = target
+        self._save(conversation, flow)
+        prompts = {
+            "name": t(lang, "ask_name"),
+            "location": t(lang, "ask_location"),
+            "headcount": t(lang, "ask_headcount"),
+            "date": t(lang, "ask_date"),
+            "time": t(lang, "ask_time", slots=slot_message(lang)),
+        }
+        return AgentReply(prompts.get(target, t(lang, "change_what")))
+
+    def _apply_draft_changes(
+        self,
+        conversation: Conversation,
+        flow: dict[str, Any],
+        customer: Customer,
+        changes: dict[str, Any],
+    ) -> AgentReply:
+        lang = normalize_language(str(flow.get("language") or "en"))
+        flow.pop("change_pending", None)
+        for field_name, value in changes.items():
+            flow[field_name] = value
+
+        if changes.get("name"):
+            customer.verified_name = str(changes["name"])
+            customer.display_name = str(changes["name"])
+            customer.registration_status = "REGISTERED"
+            self.db.commit()
+
+        missing = self._missing_fields(flow)
+        if not missing:
+            flow["stage"] = STAGE_REVIEW
+            self._save(conversation, flow)
+            return AgentReply(
+                t(lang, "change_applied", fields=self._fields_label(lang, changes))
+                + "\n\n"
+                + self._review_text(flow)
+                + "\n\n"
+                + t(lang, "confirm_yes_hint")
+            )
+
+        stage = self._stage_for_field(missing[0])
+        flow["stage"] = stage
+        self._save(conversation, flow)
+        return AgentReply(
+            t(lang, "change_applied", fields=self._fields_label(lang, changes))
+            + "\n\n"
+            + self._prompt_for_stage(stage, lang)
+        )
+
+    def _apply_booking_changes(
+        self,
+        conversation: Conversation,
+        flow: dict[str, Any],
+        customer: Customer,
+        changes: dict[str, Any],
+    ) -> AgentReply:
+        lang = normalize_language(str(flow.get("language") or "en"))
+        booking = self._latest_or_active(conversation)
+        flow.pop("change_pending", None)
+        if booking is None:
+            flow["stage"] = STAGE_DONE
+            self._save(conversation, flow)
+            return AgentReply(t(lang, "booking_not_found"))
+        try:
+            outcome = bookings.update_booking_details(
+                self.db,
+                self.settings,
+                booking,
+                customer_name=changes.get("name"),
+                headcount=changes.get("headcount"),
+                location=changes.get("location"),
+                event_date=changes.get("date"),
+                time_slot=changes.get("time"),
+                actor_type="customer",
+                actor_id=conversation.customer_id,
+            )
+        except bookings.InvalidInput:
+            flow["stage"] = STAGE_DONE
+            self._save(conversation, flow)
+            return AgentReply(t(lang, "booking_not_found"))
+
+        updated = outcome.booking
+        for field_name in ("name", "headcount", "date", "time", "location"):
+            if field_name in changes:
+                flow[field_name] = changes[field_name]
+        flow["stage"] = STAGE_DONE
+        flow["booking_id"] = updated.id
+        self._save(conversation, flow)
+
+        lead = t(lang, "change_applied", fields=self._fields_label(lang, changes))
+        if updated.status == bookings.CONFIRMED:
+            return AgentReply(lead + "\n\n" + self._status_text(updated, lang))
+        if updated.status in (
+            bookings.OFFERED,
+            bookings.AWAITING_CUSTOMER,
+            bookings.PENDING_DISPATCH,
+        ) and not updated.needs_intervention:
+            return AgentReply(lead + "\n\n" + t(lang, "change_checking_drivers"))
+        return AgentReply(
+            lead
+            + "\n\n"
+            + t(
+                lang,
+                "submitted_no_driver",
+                name=updated.customer_name,
+                date=format_date_human(updated.event_date, lang),
+                time=_slot_label(lang, updated.time_slot),
+            )
+        )
+
+    def _missing_fields(self, flow: dict[str, Any]) -> list[str]:
+        missing: list[str] = []
+        if not flow.get("name"):
+            missing.append("name")
+        if not (flow.get("location") or {}).get("address_text"):
+            missing.append("location")
+        if not flow.get("headcount"):
+            missing.append("headcount")
+        if not flow.get("date"):
+            missing.append("date")
+        if not flow.get("time"):
+            missing.append("time")
+        return missing
+
+    def _stage_for_field(self, field: str) -> str:
+        return {
+            "name": STAGE_NAME,
+            "location": STAGE_LOCATION,
+            "headcount": STAGE_HEADCOUNT,
+            "date": STAGE_DATE,
+            "time": STAGE_TIME,
+        }.get(field, STAGE_REVIEW)
+
+    def _prompt_for_stage(self, stage: str, lang: str) -> str:
+        prompts = {
+            STAGE_NAME: t(lang, "ask_name"),
+            STAGE_LOCATION: t(lang, "ask_location"),
+            STAGE_HEADCOUNT: t(lang, "ask_headcount"),
+            STAGE_DATE: t(lang, "ask_date"),
+            STAGE_TIME: t(lang, "ask_time", slots=slot_message(lang)),
+        }
+        return prompts.get(stage, "")
+
+    def _fields_label(self, lang: str, changes: dict[str, Any]) -> str:
+        labels: list[str] = []
+        for field_name in changes:
+            key = _FIELD_SUMMARY_KEYS.get(field_name)
+            if not key:
+                continue
+            label = t(lang, key)
+            if lang == "en":
+                label = label.lower()
+            labels.append(label)
+        return ", ".join(labels)
+
+    def _looks_like_place(self, text: str) -> bool:
+        cleaned = (text or "").strip().rstrip("?.!، ")
+        if not cleaned:
+            return False
+        words = cleaned.split()
+        if len(words) < 2:
+            return False
+        first = words[0].lower()
+        if first in _NON_PLACE_STARTS:
+            return False
+        if _contains(cleaned, _PRICE_WORDS + _AREA_WORDS):
+            return False
+        if _has_question_shape(cleaned) and not re.search(r"\d", cleaned):
+            # "where is the venue?" is a question; "Jumeirah Burj Al Arab works?"
+            # names a place, so only reject a genuine question opener.
+            if first in ("what", "where", "when", "why", "how", "who", "which", "do", "can", "is", "are"):
+                return False
+        return True
 
     # ---------------------------------------------------------------- location
 
@@ -333,6 +688,7 @@ class BookingAgent:
         location: dict[str, Any] | None,
     ) -> AgentReply:
         lang = normalize_language(str(flow.get("language") or "en"))
+        text = self._clean_location_value(text)
         address, lat, lng, maps_url = self._location_from_turn(text, location)
         if not address and lat is None:
             return AgentReply(t(lang, "ask_location_again"))
@@ -489,41 +845,23 @@ class BookingAgent:
         if is_yes(text):
             return self._submit(conversation, flow, customer)
 
-        # Natural corrections: "make it 40 guests", "actually 30 December", "different address".
-        correction_words = (
-            "address",
-            "location",
-            "villa",
-            "house",
-            "area",
-            "مكان",
-            "عنوان",
-            "پتہ",
-            "पता",
-            "വിലാസം",
-            "முகவரி",
-            "ঠিকানা",
-            "address",
+        # A bare new value ("40 guests", "next Friday") is a natural correction.
+        target = change_target(text)
+        changes, location_change, location_error = self._extract_changes(
+            text, None, target, True
         )
-        if _contains(text, correction_words):
-            flow["stage"] = STAGE_LOCATION
-            self._save(conversation, flow)
+        if location_change:
+            changes["location"] = location_change
+        if location_error == "outside":
+            return AgentReply(
+                t(lang, "location_outside_uae") + "\n\n" + t(lang, "ask_location_again")
+            )
+        if location_error == "unknown":
             return AgentReply(t(lang, "ask_location_again"))
-        headcount = parse_headcount(text)
-        if headcount is not None:
-            flow["headcount"] = headcount
-            self._save(conversation, flow)
-            return AgentReply(self._review_text(flow) + "\n\n" + t(lang, "confirm_yes_hint"))
-        date_result = parse_date_detail(text, _today(self.timezone))
-        if date_result.value:
-            flow["date"] = date_result.value
-            self._save(conversation, flow)
-            return AgentReply(self._review_text(flow) + "\n\n" + t(lang, "confirm_yes_hint"))
-        slot = parse_time_slot(text)
-        if slot:
-            flow["time"] = slot
-            self._save(conversation, flow)
-            return AgentReply(self._review_text(flow) + "\n\n" + t(lang, "confirm_yes_hint"))
+        if changes:
+            return self._apply_draft_changes(conversation, flow, customer, changes)
+        if target:
+            return self._ask_for_change(conversation, flow, target)
         return AgentReply(t(lang, "not_understood", hint=t(lang, "change_what")))
 
     def _submit(
@@ -620,6 +958,7 @@ class BookingAgent:
         flow: dict[str, Any],
         text: str,
         customer: Customer,
+        location: dict[str, Any] | None = None,
     ) -> AgentReply:
         lang = normalize_language(str(flow.get("language") or "en"))
         booking = self._latest_or_active(conversation)
@@ -628,10 +967,7 @@ class BookingAgent:
             reset = self._reset_draft(conversation, flow)
             reset["stage"] = STAGE_LOCATION
             self._save(conversation, reset)
-            new_booking_text = t(lang, "new_booking")
-            return AgentReply(
-                new_booking_text.replace(new_booking_text.split("—")[-1], t(lang, "ask_location"))
-            )
+            return AgentReply(t(lang, "new_booking_location"))
 
         if booking is not None and wants_cancel(text):
             if booking.status in bookings.CLOSED_STATUSES:
@@ -711,24 +1047,44 @@ class BookingAgent:
         if is_greeting(text) and flow.get("name"):
             return AgentReply(t(lang, "greeting_return", name=flow["name"]))
 
-        # A bare date/time after a booking is a natural reschedule.
+        # Small talk should never be mistaken for a booking change.
+        if re.match(
+            r"^(?:thanks|thank you|bye|goodbye|see you|talk soon|cheers|great|perfect|awesome)\b",
+            text.strip().lower(),
+        ):
+            return AgentReply(t(lang, "ask_anything_else"))
+
+        # A bare new value ("8pm", "40 people", a new address) updates the booking.
         if booking is not None and booking.status not in bookings.CLOSED_STATUSES:
-            date_result = parse_date_detail(text, _today(self.timezone))
-            if date_result.value:
-                flow["stage"] = STAGE_RESCHEDULE_TIME
-                flow["target_booking_id"] = booking.id
-                flow["pending_date"] = date_result.value
-                self._save(conversation, flow)
+            target = change_target(text)
+            if not target:
+                date_value = parse_date_detail(text, _today(self.timezone)).value
+                slot = parse_time_slot(text)
+                headcount = parse_headcount(text)
+                if (
+                    not date_value
+                    and not slot
+                    and headcount is None
+                    and (
+                        location
+                        or parse_location_input(text).maps_url
+                        or self._looks_like_place(text)
+                    )
+                ):
+                    target = "location"
+            changes, location_change, location_error = self._extract_changes(
+                text, location, target, True
+            )
+            if location_change:
+                changes["location"] = location_change
+            if location_error == "outside":
                 return AgentReply(
-                    t(lang, "ask_reschedule_time", date=format_date_human(date_result.value, lang))
+                    t(lang, "location_outside_uae") + "\n\n" + t(lang, "ask_location_again")
                 )
-            slot = parse_time_slot(text)
-            if slot:
-                flow["stage"] = STAGE_RESCHEDULE_DATE
-                flow["target_booking_id"] = booking.id
-                flow["pending_time"] = slot
-                self._save(conversation, flow)
-                return AgentReply(t(lang, "ask_reschedule_date", ref=booking.reference))
+            if location_error == "unknown":
+                return AgentReply(t(lang, "ask_location_again"))
+            if changes:
+                return self._apply_booking_changes(conversation, flow, customer, changes)
 
         if is_greeting(text):
             return AgentReply(t(lang, "greeting"))
@@ -872,14 +1228,13 @@ class BookingAgent:
 
     def _reset_draft(self, conversation: Conversation, flow: dict[str, Any]) -> dict[str, Any]:
         kept = {
-            "stage": flow.get("stage", STAGE_DONE),
+            "stage": STAGE_DONE,
             "language": flow.get("language", "en"),
             "name": flow.get("name", ""),
             "location": {},
             "headcount": 0,
             "date": "",
             "time": "",
-            "booking_id": flow.get("booking_id", ""),
         }
         self._save(conversation, kept)
         return kept
@@ -891,6 +1246,7 @@ class BookingAgent:
         flow.pop("target_booking_id", None)
         flow.pop("pending_date", None)
         flow.pop("pending_time", None)
+        flow.pop("change_pending", None)
         self._save(conversation, flow)
 
     def _should_answer_question(self, stage: str, text: str) -> bool:
@@ -898,11 +1254,15 @@ class BookingAgent:
             return False
         if stage == STAGE_LANGUAGE:
             return False
+        if stage == STAGE_NAME and parse_name(text):
+            return False
         if asks_booking_status(text):
             return False
         if is_yes(text) or is_no(text) or wants_cancel(text) or wants_reschedule(text):
             return False
         if parse_location_input(text).maps_url:
+            return False
+        if stage in (STAGE_LOCATION, STAGE_CONFIRM_LOCATION, STAGE_DONE) and self._looks_like_place(text):
             return False
         if parse_headcount(text) is not None and len(text.split()) <= 3:
             return False

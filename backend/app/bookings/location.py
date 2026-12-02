@@ -22,6 +22,58 @@ _OUTSIDE_WORDS = (
     "london", "uk", "usa", "united states", "canada", "australia", "germany", "france",
 )
 
+# Sentences that promise a location but do not contain one. They must never be
+# echoed back as "we'll bring the van to: Here is my location pin."
+_PLACEHOLDER_LOCATIONS = (
+    "here is my location",
+    "heres my location",
+    "here's my location",
+    "this is my location",
+    "my location",
+    "location pin",
+    "share my location",
+    "whatsapp location",
+    "my address",
+    "the address",
+    "location",
+    "pin",
+    "google maps",
+    "map link",
+    "see below",
+    "same as before",
+    "as above",
+)
+
+_ADDRESS_TAILS = re.compile(
+    r"\s+(?:please|thanks|thank you|ok(?:ay)?|right|correct|does that work|"
+    r"is that ok(?:ay)?|works?|work|good|fine)\s*[?.!]*$",
+    re.IGNORECASE,
+)
+
+
+def clean_address_text(text: str) -> str:
+    """Remove conversational tails ("Al Falah works?") from a typed address."""
+    cleaned = " ".join((text or "").split()).strip(" .,-")
+    for _ in range(3):
+        shorter = _ADDRESS_TAILS.sub("", cleaned).strip(" .,-")
+        if shorter == cleaned:
+            break
+        cleaned = shorter
+    return cleaned
+
+
+def is_placeholder_location(text: str) -> bool:
+    normalized = normalize(text)
+    if not normalized:
+        return True
+    for phrase in _PLACEHOLDER_LOCATIONS:
+        clean = normalize(phrase)
+        if normalized == clean:
+            return True
+        if len(clean.split()) >= 3 and normalized.startswith(clean):
+            return True
+    return False
+
 
 @dataclass(frozen=True)
 class Serviceability:
@@ -137,7 +189,16 @@ def assess_location(
     if lat is None or lng is None:
         lat, lng = parsed.lat, parsed.lng
     maps_url = maps_url or parsed.maps_url
-    address = parsed.text or (text or "").strip()
+    address = clean_address_text(parsed.text or (text or "").strip())
+    placeholder = is_placeholder_location(address)
+    if placeholder and lat is None:
+        return Serviceability(
+            lat=None, lng=None, maps_url=maps_url, address_text="",
+            area="", status="UNKNOWN", source="manual",
+        )
+    if placeholder and lat is not None and lng is not None:
+        # A real pin with a filler caption; keep the coordinates, honest label.
+        address = "Shared location pin"
     source = "pin" if lat is not None and lng is not None and not maps_url else "manual"
     if maps_url:
         source = "maps"

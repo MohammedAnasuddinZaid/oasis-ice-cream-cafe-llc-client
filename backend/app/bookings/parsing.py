@@ -6,6 +6,7 @@ map links are parsed by rules so business behaviour stays predictable.
 
 from __future__ import annotations
 
+import difflib
 import re
 from dataclasses import dataclass
 from datetime import date, timedelta
@@ -145,6 +146,40 @@ _NEW_BOOKING_WORDS = (
     "പുതിയ ബുക്കിംഗ്", "വീണ്ടും ബുക്ക്", "புதிய புக்கிங்", "மீண்டும் புக்", "নতুন বুকিং", "আবার বুক",
     "bagong booking", "mag-book muli",
 )
+
+# Words that signal "I want to alter what we already agreed", not a fresh answer.
+_CHANGE_WORDS = (
+    "change", "update", "edit", "modify", "correct", "fix", "instead",
+    "actually", "on second thought", "second thought", "rather", "make it",
+    "make that", "move it", "move to", "shift", "swap", "switch", "different",
+    "another", "not right", "wrong", "mistake", "wait", "sorry", "rethink",
+    "reschedule", "postpone", "let's do", "lets do", "can we do", "could we do",
+    "how about",
+    # Arabic / Urdu / Hindi / Malayalam / Tamil / Bengali / Tagalog
+    "تغيير", "غير", "بدل", "تعديل", "خطأ", "غلط",
+    "تبدیل", "بدلیں", "غلطی",
+    "बदल", "बदलो", "बदलें", "गलत", "सुधार",
+    "മാറ്റ", "തിരുത്ത", "മാറ്റൂ",
+    "மாற்ற", "திருத்த", "மாற்று",
+    "পরিবর্তন", "বদল", "ভুল", "সংশোধন",
+    "palitan", "baguhin", "mali", "ayusin",
+)
+
+# Which part of the booking a sentence is talking about (checked in this order).
+_FIELD_WORDS = {
+    "name": ("name", "call me", "اسم", "نام", "नाम", "പേര", "பெயர்", "নাম", "pangalan"),
+    "location": (
+        "location", "address", "place", "venue", "villa", "house", "area", "pin",
+        "map", "موقع", "عنوان", "پتہ", "पता", "വിലാസ", "முகவரி", "ঠিকানা", "lugar",
+    ),
+    "headcount": (
+        "guest", "guests", "people", "person", "pax", "headcount", "how many",
+        "عدد", "ضيوف", "اشخاص", "لوگ", "مہمان", "लोग", "അതിഥ", "ஆள்",
+        "விருந்தினர்", "অতিথি", "tao",
+    ),
+    "date": ("date", "day", "تاريخ", "تاریخ", "തീയതി", "தேதி", "তারিখ", "petsa"),
+    "time": ("time", "slot", "hour", "وقت", "समय", "സമയ", "நேர", "সময়", "oras"),
+}
 
 _QUESTION_STARTS = (
     "what", "where", "when", "why", "how", "who", "which", "do you", "does",
@@ -293,6 +328,21 @@ def wants_new_booking(text: str) -> bool:
     return any(word in raw for word in _NEW_BOOKING_WORDS)
 
 
+def wants_change(text: str) -> bool:
+    """True when the customer is asking to alter something already discussed."""
+    raw = (text or "").lower()
+    return any(word in raw for word in _CHANGE_WORDS)
+
+
+def change_target(text: str) -> str | None:
+    """Which booking field a correction is about, if the wording names one."""
+    raw = (text or "").lower()
+    for field, words in _FIELD_WORDS.items():
+        if any(word in raw for word in words):
+            return field
+    return None
+
+
 def asks_question(text: str) -> bool:
     raw = (text or "").strip().lower()
     if "?" in raw or "؟" in raw:
@@ -331,50 +381,63 @@ _NUMBER_WORDS = {
 
 
 def parse_headcount(text: str) -> int | None:
-    raw = normalize_digits(text or "")
+    raw = " ".join(normalize_digits(text or "").split())
     if not raw:
         return None
-    # Text that is just a number is almost always the answer to "how many?".
-    if re.fullmatch(r"\s*(\d{1,4})\s*", raw):
-        value = int(raw.strip())
+
+    # A bare number is almost always the answer to "how many?".
+    if re.fullmatch(r"\d{1,4}", raw):
+        value = int(raw)
         return value if 1 <= value <= 1000 else None
 
     people = (
         r"(?:people|persons?|pax|guests?|adults?|kids?|children|members?|of us|"
         r"لوگ|أشخاص|افراد|شخص|व्यक्ति|लोग|मेहमान|ആളുകൾ|അതിഥികൾ|பேர்|விருந்தினர்|জন|অতিথি|tao|katao)"
     )
-    patterns = (
-        rf"(?:for|around|about|approximately|approx\.?|nearly|we are|we're|we have|with)\s+(\d{{1,4}})\s*{people}?",
-        rf"(\d{{1,4}})\s*{people}",
-        r"(\d{1,4})\s*(?:of us|people|pax|guests?)",
+    people_present = bool(re.search(people, raw, flags=re.IGNORECASE))
+
+    def _valid_number(match: re.Match[str]) -> int | None:
+        # "8pm", "8:30" and "25 December 2026" are not headcounts.
+        value = int(match.group(1))
+        tail = raw[match.end() : match.end() + 5].lower()
+        if re.match(r"\s*(?:am|pm|a\.m|p\.m|:)", tail):
+            return None
+        return value if 1 <= value <= 1000 else None
+
+    if people_present:
+        for match in re.finditer(r"\b(\d{1,4})\b", raw):
+            count = _valid_number(match)
+            if count is not None:
+                return count
+
+    # "we'll be 40", "party of 12", "make it 30", "40 now".
+    loose = re.search(
+        r"(?:we(?:'ll| will| are| have)?(?:\s+(?:be|have|get))?|there (?:will be|are)|"
+        r"party of|group of|make it|make that|it'?s|its|around|about|approximately|approx\.?)\s+"
+        r"(\d{1,4})\b(?!\s*(?:am|pm|a\.m|p\.m|:))",
+        raw,
+        flags=re.IGNORECASE,
     )
-    for pattern in patterns:
-        match = re.search(pattern, raw, flags=re.IGNORECASE)
-        if match:
-            value = int(match.group(1))
-            if 1 <= value <= 1000:
-                return value
+    if loose:
+        value = int(loose.group(1))
+        if 1 <= value <= 1000:
+            return value
+
+    total = re.search(r"\b(\d{1,4})\s*(?:now|in total|total)\b", raw, flags=re.IGNORECASE)
+    if total:
+        value = int(total.group(1))
+        if 1 <= value <= 1000:
+            return value
 
     lowered = raw.lower()
     for word, value in _NUMBER_WORDS.items():
         if re.search(rf"\b{re.escape(word)}\b", lowered):
-            confirmation_terms = (
-                "people",
-                "person",
-                "guest",
-                "pax",
-                "us",
-                "for",
-                "لوگ",
-                "افراد",
-                "लोग",
-                "मेहमान",
-                "ആളുകൾ",
-                "பேர்",
-                "জন",
-                "tao",
-            )
-            if any(term in lowered for term in confirmation_terms):
+            if people_present or re.search(
+                r"(?:we(?:'ll| will| are| have)?(?:\s+(?:be|have|get))?|make it|make that|party of|group of)\s+"
+                + re.escape(word)
+                + r"\b",
+                lowered,
+            ):
                 return value
     return None
 
@@ -447,18 +510,39 @@ def parse_date_detail(text: str, today: date) -> DateResult:
             day, month = first, second
         return _make_date(today.year, month, day, today, roll_forward=True)
 
-    # 25 December / December 25 / 25 Dec
-    for name, month in _MONTHS.items():
+    # 25 December / December 25 / 25 Dec (and tolerant of a small typo).
+    month_num: int | None = None
+    for name, month_value in _MONTHS.items():
         if re.search(rf"\b{re.escape(name)}\b", lowered):
-            day_match = re.search(r"\b(\d{1,2})\b", lowered)
-            if day_match:
-                return _make_date(today.year, month, int(day_match.group(1)), today, roll_forward=True)
-            day_first = re.search(rf"\b(\d{{1,2}})\s+{re.escape(name)}\b", lowered)
-            if day_first:
-                return _make_date(today.year, month, int(day_first.group(1)), today, roll_forward=True)
+            month_num = month_value
+            break
+    if month_num is None:
+        month_num = _fuzzy_month(lowered)
+    if month_num is not None:
+        day_match = re.search(r"\b(\d{1,2})\b", lowered)
+        if day_match:
+            year_match = re.search(r"\b(19\d{2}|20\d{2})\b", lowered)
+            year = int(year_match.group(1)) if year_match else today.year
+            return _make_date(
+                year, month_num, int(day_match.group(1)), today, roll_forward=year_match is None
+            )
 
     # A bare day of month ("the 25th") is too ambiguous to accept.
     return DateResult(None, "unreadable")
+
+
+def _fuzzy_month(text: str) -> int | None:
+    """Recover common month typos such as "decmeber" without a model."""
+    for token in re.findall(r"[a-z]{5,}", text):
+        match = difflib.get_close_matches(
+            token,
+            [name for name in _MONTHS if name.isascii() and len(name) >= 5],
+            n=1,
+            cutoff=0.82,
+        )
+        if match:
+            return _MONTHS[match[0]]
+    return None
 
 
 def _make_date(
@@ -618,18 +702,36 @@ def parse_location_input(text: str) -> LocationInput:
     return LocationInput(lat=lat, lng=lng, maps_url=maps_url, text=" ".join(address.split()))
 
 
+_NAME_LEAD_INS = (
+    r"you\s+can", r"you\s+may", r"you\s+could", r"you\s+should",
+    r"please", r"just", r"ok(?:ay)?", r"well", r"so", r"and",
+    r"hi", r"hello", r"hey", r"actually", r"oh", r"by\s+the\s+way",
+)
+
+_NAME_PREFIX_RE = re.compile(
+    r"^(?:(?:" + "|".join(_NAME_LEAD_INS) + r")\b[\s,]*)*"
+    r"(?:(?:call\s+me|they\s+call\s+me|you\s+can\s+call\s+me|"
+    r"change\s+my\s+name\s+to|change\s+name\s+to|my\s+name(?:'s|\s+is)?|"
+    r"name\s+is|name\s+to|i\s+am|i'm|im|this\s+is|it'?s|i\s+go\s+by)"
+    r"\b[\s,]*)?",
+    re.IGNORECASE,
+)
+
+
 def parse_name(text: str) -> str | None:
     raw = " ".join((text or "").strip().split())
     if not raw:
         return None
-    lowered = raw.lower()
     if asks_question(raw) or is_yes(raw) or is_no(raw) or wants_cancel(raw):
         return None
+    # Strip conversational lead-ins ("you can", "please") and name phrases
+    # ("call me", "my name is", "change my name to") so the answer is just the name.
+    stripped = _NAME_PREFIX_RE.sub("", raw, count=1).strip()
     for prefix in _NAME_PREFIXES:
-        lowered = re.sub(rf"^{prefix}\s+", "", lowered, flags=re.IGNORECASE)
-    raw = lowered if len(lowered) < len(raw) else raw
-    # Translate common punctuation, then keep letters, spaces, apostrophes and hyphens.
-    cleaned = re.sub(r"[^\w\s'’\-]", "", raw, flags=re.UNICODE)
+        stripped = re.sub(rf"^{prefix}\b[\s,]*", "", stripped, flags=re.IGNORECASE).strip()
+    stripped = re.sub(r"\s+(?:here|speaking)\s*[.!]*$", "", stripped, flags=re.IGNORECASE)
+    stripped = re.sub(r"\s+please\s*[.!]*$", "", stripped, flags=re.IGNORECASE).strip()
+    cleaned = re.sub(r"[^\w\s'’\-]", "", stripped, flags=re.UNICODE)
     cleaned = " ".join(cleaned.replace("_", " ").split())
     if not cleaned or len(cleaned) < 2 or len(cleaned) > 60:
         return None
@@ -640,7 +742,9 @@ def parse_name(text: str) -> str | None:
         return None
     if not re.search(r"[^\W\d_]", cleaned, flags=re.UNICODE):
         return None
-    if any(term in cleaned.lower().split() for term in ("people", "guests", "booking", "van", "address")):
+    if set(word.lower() for word in words) & {
+        "people", "guests", "booking", "van", "address", "location", "name",
+    }:
         return None
     return " ".join(word[:1].upper() + word[1:] if word.isascii() else word for word in words)
 

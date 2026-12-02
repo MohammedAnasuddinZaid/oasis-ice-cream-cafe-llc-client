@@ -934,6 +934,88 @@ MESSAGES: dict[str, dict[str, str]] = {
 }
 
 
+_EXTRA_MESSAGES: dict[str, dict[str, str]] = {
+    "en": {
+        "name_invalid": "Sorry, I didn't quite catch your name. Just your first name is perfect. 😊",
+        "change_applied": "All updated! I've changed the {fields}. Here's where we are:",
+        "change_checking_drivers": (
+            "Since this changes the plan, I'm checking with our drivers again. I'll message you "
+            "the moment it's confirmed — no guessing. 🍦"
+        ),
+        "new_booking_location": (
+            "I'd love to help with another van. 🍦 Where is the new celebration happening?"
+        ),
+    },
+    "ar": {
+        "name_invalid": "عذراً، لم أفهم اسمك تماماً. يكفي الاسم الأول. 😊",
+        "change_applied": "تم التحديث! غيّرت {fields}. هذا ملخص الحجز:",
+        "change_checking_drivers": (
+            "بما أن الخطة تغيّرت، سأتحقق من سائقينا مرة أخرى. سأخبرك فور التأكيد — بدون تخمين. 🍦"
+        ),
+        "new_booking_location": "يسعدني مساعدتك بفان آخر. 🍦 أين سيقام الاحتفال الجديد؟",
+    },
+    "ur": {
+        "name_invalid": "معاف کیجیے، میں آپ کا نام ٹھیک سے نہیں سمجھا۔ پہلا نام کافی ہے۔ 😊",
+        "change_applied": "سب اپ ڈیٹ ہو گیا! میں نے {fields} تبدیل کر دیا ہے۔ یہ رہا خلاصہ:",
+        "change_checking_drivers": (
+            "چونکہ منصوبہ بدل گیا ہے، میں دوبارہ ڈرائیوروں سے تصدیق کر رہا ہوں۔ تصدیق ہوتے ہی "
+            "بتاؤں گا — اندازہ نہیں لگاؤں گا۔ 🍦"
+        ),
+        "new_booking_location": "مجھے ایک اور وین میں مدد کرنے میں خوشی ہوگی۔ 🍦 نئی تقریب کہاں ہو رہی ہے؟",
+    },
+    "hi": {
+        "name_invalid": "माफ़ कीजिए, मैं आपका नाम ठीक से नहीं समझ पाया। सिर्फ़ पहला नाम बता दीजिए। 😊",
+        "change_applied": "सब अपडेट हो गया! मैंने {fields} बदल दिया है। यह रहा सारांश:",
+        "change_checking_drivers": (
+            "चूँकि योजना बदल गई है, मैं दोबारा ड्राइवरों से पुष्टि कर रहा हूँ। पुष्टि होते ही "
+            "बताऊँगा — अंदाज़ा नहीं लगाऊँगा। 🍦"
+        ),
+        "new_booking_location": "मुझे एक और वैन में मदद करने में खुशी होगी। 🍦 नया जश्न कहाँ हो रहा है?",
+    },
+    "ml": {
+        "name_invalid": "ക്ഷമിക്കണം, നിങ്ങളുടെ പേര് കൃത്യമായി മനസ്സിലായില്ല. ആദ്യത്തെ പേര് മതി. 😊",
+        "change_applied": "എല്ലാം അപ്ഡേറ്റ് ചെയ്തു! ഞാൻ {fields} മാറ്റി. ഇതാണ് ചുരുക്കം:",
+        "change_checking_drivers": (
+            "പ്ലാൻ മാറിയതിനാൽ ഞാൻ വീണ്ടും ഡ്രൈവർമാരോട് ചോദിക്കുന്നു. സ്ഥിരീകരിച്ചാൽ ഉടൻ "
+            "അറിയിക്കാം — ഊഹിക്കില്ല. 🍦"
+        ),
+        "new_booking_location": "മറ്റൊരു വാൻ ബുക്ക് ചെയ്യാൻ സന്തോഷം. 🍦 പുതിയ ആഘോഷം എവിടെയാണ്?",
+    },
+    "ta": {
+        "name_invalid": "மன்னிக்கவும், உங்கள் பெயர் சரியாகப் புரியவில்லை. முதல் பெயர் போதும். 😊",
+        "change_applied": "எல்லாம் புதுப்பிக்கப்பட்டது! நான் {fields} மாற்றிவிட்டேன். இதோ சுருக்கம்:",
+        "change_checking_drivers": (
+            "திட்டம் மாறியதால், டிரைவர்களிடம் மீண்டும் சரிபார்க்கிறேன். உறுதியானதும் உடனே "
+            "சொல்கிறேன் — ஊகிக்க மாட்டேன். 🍦"
+        ),
+        "new_booking_location": "இன்னொரு வேனுக்கு உதவ மகிழ்ச்சி. 🍦 புதிய கொண்டாட்டம் எங்கே?",
+    },
+    "bn": {
+        "name_invalid": "দুঃখিত, আপনার নাম ঠিক বুঝতে পারিনি। শুধু প্রথম নামই যথেষ্ট। 😊",
+        "change_applied": "সব আপডেট হয়েছে! আমি {fields} পরিবর্তন করেছি। এই তো সারাংশ:",
+        "change_checking_drivers": (
+            "পরিকল্পনা বদলেছে বলে আমি আবার ড্রাইভারদের সাথে যাচাই করছি। নিশ্চিত হলে সাথে সাথে "
+            "জানাব — অনুমান করব না। 🍦"
+        ),
+        "new_booking_location": "আরেকটি ভ্যানে সাহায্য করতে ভালো লাগবে। 🍦 নতুন অনুষ্ঠান কোথায়?",
+    },
+    "tl": {
+        "name_invalid": (
+            "Pasensya na, hindi ko masyadong nakuha ang pangalan mo. Unang pangalan lang ay okay na. 😊"
+        ),
+        "change_applied": "Na-update na! Binago ko ang {fields}. Narito ang buod:",
+        "change_checking_drivers": (
+            "Dahil nagbago ang plano, tinitingnan ko muli ang mga driver. Sasabihin ko agad kapag "
+            "kumpirmado — hindi ako maghuhula. 🍦"
+        ),
+        "new_booking_location": "Gusto kong tumulong sa isa pang van. 🍦 Saan ang bagong selebrasyon?",
+    },
+}
+
+for _code, _extra in _EXTRA_MESSAGES.items():
+    MESSAGES.setdefault(_code, {}).update(_extra)
+
+
 def normalize_language(code: str | None) -> str:
     return code if code in SUPPORTED_LANGUAGES else "en"
 

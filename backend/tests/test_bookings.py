@@ -20,7 +20,9 @@ from backend.app.bookings.i18n import LANGUAGE_MENU, LANGUAGE_NAMES, SUPPORTED_L
 from backend.app.bookings.location import assess_location
 from backend.app.bookings.parsing import (
     detect_language,
+    parse_date_detail,
     parse_headcount,
+    parse_name,
     parse_time_slot,
 )
 from backend.app.catalog.service import get_business
@@ -361,3 +363,130 @@ def test_driver_portal_accepts_a_job(client: TestClient, db: Session) -> None:
     )
     assert accept.status_code == 200
     assert accept.json()["booking"]["status"] == bookings.CONFIRMED
+
+
+# ------------------------------------------------- conversational regressions
+
+
+def test_parse_name_strips_conversational_lead_ins() -> None:
+    # From the real transcript: the bot used to re-ask for the name forever.
+    assert parse_name("You Can call me Anas") == "Anas"
+    assert parse_name("you can call me anas") == "Anas"
+    assert parse_name("please call me Asha") == "Asha"
+    assert parse_name("My name is Asha") == "Asha"
+    assert parse_name("I'm Sara") == "Sara"
+    assert parse_name("just Anas") == "Anas"
+    assert parse_name("Anas") == "Anas"
+    assert parse_name("what should I call you?") is None
+
+
+def test_headcount_understands_natural_phrases() -> None:
+    assert parse_headcount("we'll be 40") == 40
+    assert parse_headcount("40 now") == 40
+    assert parse_headcount("party of 12") == 12
+    assert parse_headcount("make it 30") == 30
+    # A date or a time must never be read as a guest count.
+    assert parse_headcount("25 December") is None
+    assert parse_headcount("8pm") is None
+
+
+def test_fuzzy_month_typo_is_tolerated() -> None:
+    result = parse_date_detail("25 decmeber", date.today())
+    assert result.value is not None
+    assert result.value.endswith("-12-25")
+
+
+def test_question_shaped_location_is_not_hijacked(db: Session) -> None:
+    agent, conversation = _agent(db, "jumeirah-question-user")
+    agent.handle(conversation, "hi")
+    agent.handle(conversation, "English")
+    agent.handle(conversation, "You Can call me Anas")
+    reply = agent.handle(conversation, "Jumeirah Burj Al Arab works?")
+
+    flow = conversation.workflow_data["booking"]
+    # The place answer advanced the flow instead of falling into the AI fallback.
+    assert flow["stage"] == "confirm_location"
+    assert flow["location"]["address_text"].startswith("Jumeirah Burj Al Arab")
+    assert "Jumeirah Burj Al Arab" in reply.text
+
+
+def test_name_invalid_message_instead_of_repeating_question(db: Session) -> None:
+    agent, conversation = _agent(db, "bad-name-user")
+    agent.handle(conversation, "hi")
+    agent.handle(conversation, "English")
+    reply = agent.handle(conversation, "12345")
+    assert "name" in reply.text.lower()
+    assert conversation.workflow_data["booking"]["stage"] == "name"
+
+
+def test_post_confirmation_time_change_redispatches(db: Session) -> None:
+    settings = get_settings()
+    agent, conversation = _agent(db, "post-confirm-time")
+    _drive_to_booking(agent, conversation)
+    booking = db.scalar(select(Booking).order_by(Booking.created_at.desc()))
+    assert booking is not None
+    offer = db.scalar(
+        select(DispatchOffer).where(
+            DispatchOffer.booking_id == booking.id, DispatchOffer.status == "PENDING"
+        )
+    )
+    assert offer is not None
+    bookings.driver_accept(db, settings, booking.id, offer.driver_id, provider=None)
+    db.refresh(booking)
+    assert booking.status == bookings.CONFIRMED
+
+    reply = agent.handle(conversation, "Actually can we change the time to 12 pm?")
+    db.refresh(booking)
+    assert booking.time_slot == "12:00-14:00"
+    # The old acceptance is void, so the job is honestly re-offered.
+    assert booking.status in {bookings.OFFERED, bookings.PENDING_DISPATCH}
+    assert "checking with our drivers" in reply.text.lower() or "drivers" in reply.text.lower()
+
+
+def test_post_confirmation_name_change_keeps_driver(db: Session) -> None:
+    settings = get_settings()
+    agent, conversation = _agent(db, "post-confirm-name")
+    _drive_to_booking(agent, conversation)
+    booking = db.scalar(select(Booking).order_by(Booking.created_at.desc()))
+    assert booking is not None
+    offer = db.scalar(
+        select(DispatchOffer).where(
+            DispatchOffer.booking_id == booking.id, DispatchOffer.status == "PENDING"
+        )
+    )
+    assert offer is not None
+    bookings.driver_accept(db, settings, booking.id, offer.driver_id, provider=None)
+
+    agent.handle(conversation, "change my name to Noura")
+    db.refresh(booking)
+    assert booking.customer_name == "Noura"
+    # A name edit does not invalidate the driver's promise.
+    assert booking.status == bookings.CONFIRMED
+
+
+def test_driver_offer_never_leaks_into_customer_chat(client: TestClient, db: Session) -> None:
+    sender = "leak-check-user"
+
+    def send(message: str) -> None:
+        response = client.post(
+            "/api/mock/inbound", json={"message": message, "sender": sender}
+        )
+        assert response.status_code == 200
+
+    send("hi")
+    send("English")
+    send("My name is Asha")
+    send("Al Falah, Abu Dhabi")
+    send("yes")
+    send("25 people")
+    send(FUTURE_DATE)
+    send("6 pm")
+    send("yes")
+
+    history = client.get(f"/api/mock/conversations/{sender}").json()
+    assert history["exists"] is True
+    transcript = " ".join(item["text"] for item in history["messages"]).lower()
+    # The driver offer text must never appear in the customer's conversation.
+    assert "new oasis booking" not in transcript
+    assert "oas-" not in transcript
+
