@@ -85,9 +85,38 @@ Use `GET /api/mock/conversations/{sender}` to replay the full conversation (inbo
 ```powershell
 .\.venv\Scripts\python.exe -m ruff check backend
 .\.venv\Scripts\python.exe -m mypy backend
-.\.venv\Scripts\python.exe -m pytest
+.\.venv\Scripts\python.exe -m pytest backend/tests -q
 .\.venv\Scripts\python.exe -m backend.app.cli check-config
 ```
+
+### Conversation simulation harness
+
+The reusable harness runs every scenario against an isolated SQLite database and
+the real mock-WhatsApp endpoint, then asserts both the visible reply and the
+stored customer/booking/dispatch state. It covers the supplied transcript
+regressions, corrections, social messages, resends, duplicate submissions,
+unrelated and ambiguous messages, date/time/location edges, driver rejection
+reasons, state transitions, parallel customers, provider failures, auth isolation
+and UI history persistence.
+
+```powershell
+# Full run (longer than the unit suite). JSON results + readable summary land in
+# D:\oasis-qa\simulations (or a temp directory when D: is unavailable).
+.\.venv\Scripts\python.exe -m backend.qa.simulation
+
+# One scenario, or every scenario with a tag.
+.\.venv\Scripts\python.exe -m backend.qa.simulation --only transcript_thank_you_keeps_booking
+.\.venv\Scripts\python.exe -m backend.qa.simulation --tag core --tag fast
+
+# List scenarios or replay with a fixed seed.
+.\.venv\Scripts\python.exe -m backend.qa.simulation --list
+.\.venv\Scripts\python.exe -m backend.qa.simulation --seed 42
+```
+
+Artifacts: `results.json` (checks + transcript per scenario), `summary.txt`
+(readable pass/fail summary), and `failure-<scenario>.json` for any failure with a
+replay command. The normal pytest gate also runs the `fast` subset via
+`backend/tests/test_simulation_harness.py`.
 
 ## Configuration
 
@@ -120,6 +149,7 @@ backend/app/
   whatsapp/       # webhook parser, signature, providers, dispatch
 backend/migrations/  # Alembic
 backend/tests/       # pytest suite (booking, dispatch, driver, webhook, admin, health)
+backend/qa/          # reusable conversation simulation harness
 data/seed/           # Oasis seed data (zones, FAQs, drivers)
 docs/                # assumptions, architecture, setup, ops, Hostinger guide, handover
 ```
@@ -138,6 +168,7 @@ docs/                # assumptions, architecture, setup, ops, Hostinger guide, h
 - [docs/10-demo-script.md](docs/10-demo-script.md)
 - [docs/11-security.md](docs/11-security.md)
 - [docs/12-hostinger-vps-docker.md](docs/12-hostinger-vps-docker.md) — Hostinger VPS + Docker deployment
+- [docs/13-qa-tooling.md](docs/13-qa-tooling.md) — Hypothesis / Promptfoo evaluation and decision
 
 ## Verification status (honest)
 
@@ -145,8 +176,9 @@ docs/                # assumptions, architecture, setup, ops, Hostinger guide, h
 |---|---|---|
 | Ruff lint | Passed locally | `.\.venv\Scripts\python.exe -m ruff check backend` |
 | Mypy type check | Passed locally | `.\.venv\Scripts\python.exe -m mypy backend` |
-| Pytest suite | Passed locally | Booking flow, 8-language parsing, UAE serviceability, dispatch, driver accept/reject, admin API, driver API, webhook verification/signature, health. |
-| Alembic migration | Applied locally | Van-booking + dispatch revision applied on SQLite |
+| Pytest suite | Passed locally | 57 tests: booking flow, 8-language parsing, UAE serviceability, dispatch, driver accept/reject, admin API, driver API, webhook verification/signature, health, transcript regressions, Hypothesis parser properties. |
+| Conversation simulations | 21/21 passed | `python -m backend.qa.simulation` — isolated DB per scenario, real state assertions, JSON + summary artifacts. |
+| Alembic migration | Applied locally | Clean SQLite DB upgraded to `d5e6f7a8b9c0` (head); `alembic check` reports no pending model changes. |
 | Local demo | Passed locally | `python -m backend.app.cli demo` runs the full booking journey |
 | Mock HTTP end-to-end | Verified locally | Chat → booking → admin queue → driver accept → customer confirmation → admin complete |
 | Live Meta WhatsApp end-to-end | **Not tested** | No client Meta credentials in this workspace; live path exists and must be validated with a real WABA/phone/token/app secret/webhook |

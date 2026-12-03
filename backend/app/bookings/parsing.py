@@ -352,6 +352,93 @@ def wants_change(text: str) -> bool:
     return any(word in raw for word in _CHANGE_WORDS)
 
 
+# "Thanks", "ok, perfect", "bye" and their multilingual equivalents are social
+# glue, not booking data. They must never be read as an address or a change.
+_ACK_STRONG = {
+    # English / conversational
+    "thanks", "thank", "thankyou", "thanku", "thx", "ty", "cheers", "bye", "goodbye",
+    "perfect", "great", "awesome", "amazing", "wonderful", "brilliant", "excellent",
+    "fantastic", "lovely", "super", "appreciate", "appreciated", "welcome",
+    "ok", "okay", "okey", "alright", "fine",
+    # Arabic
+    "شكرا", "شكراً", "مشكور", "مشكورة", "العافية", "يعطيك", "جزاك", "خير", "تمام",
+    "مع", "السلامة", "باي", "وداعا", "تحياتي",
+    # Urdu
+    "شکریہ", "شکریا", "شکر", "ٹھیک", "خدا", "حافظ", "الوداع", "محبت",
+    # Hindi
+    "धन्यवाद", "शुक्रिया", "ठीक", "अलविदा", "मिलते", "फिर",
+    # Malayalam
+    "നന്ദി", "ശരി", "കാണാം", "ബൈ", "വീണ്ടും",
+    # Tamil
+    "நன்றி", "சரி", "பார்க்கலாம்", "பை", "மீண்டும்",
+    # Bengali
+    "ধন্যবাদ", "শুক্রিয়া", "ঠিক", "বিদায়", "আবার", "দেখা",
+    # Tagalog
+    "salamat", "sige", "ayos", "paalam", "ingat", "mabuti",
+}
+
+_ACK_FILLER = {
+    "a", "all", "and", "aw", "aww", "be", "bless", "bro", "care", "cool", "d", "day",
+    "dear", "evening", "for", "friend", "god", "good", "guys", "had", "has", "have",
+    "hope", "inshallah", "alhamdulillah", "mashallah", "is", "it", "kind", "later", "ll",
+    "lot", "lots", "love", "m", "madam", "maam", "mate", "morning", "much", "my", "nice",
+    "night", "no", "nope", "of", "oh", "ohh", "ooh", "ah", "ahh", "re", "regards", "right",
+    "s", "see", "sir", "so", "soon", "sound", "sounds", "sure", "sweet", "t", "take",
+    "team", "that", "the", "then", "this", "to", "too", "u", "ve", "very", "was",
+    "weekend", "well", "with", "you", "your", "yeah", "yep", "yes",
+    "یہ", "بہت", "لك", "لكم", "جزيلا", "جدا", "کا", "کی",
+}
+
+
+def is_social_acknowledgement(text: str) -> bool:
+    """True for a short thank-you/goodbye/acknowledgement with no booking data.
+
+    Deliberately conservative: any digit, question mark or a word outside the
+    small acknowledgement vocabulary keeps the message in the normal flow.
+    """
+    raw = " ".join((text or "").strip().lower().split())
+    if not raw or re.search(r"\d", raw):
+        return False
+    if "?" in raw or "؟" in raw:
+        return False
+    # Split on whitespace, then strip only surrounding punctuation. A \w+ split
+    # would break Indic scripts at their combining marks ("धन्यवाद").
+    tokens = [
+        token.strip(".,!;:\"'()[]{}…،؟।")
+        for token in raw.split()
+    ]
+    tokens = [token for token in tokens if token]
+    if not tokens or len(tokens) > 8:
+        return False
+    if not any(token in _ACK_STRONG for token in tokens):
+        return False
+    return all(token in _ACK_STRONG or token in _ACK_FILLER for token in tokens)
+
+
+# Asking us to send/send-again the request is a real status action, not an
+# unanswered question for the AI fallback.
+_RESEND_PHRASES = (
+    "send the request again", "send request again", "send it again", "send again",
+    "resend", "re-send", "send the request", "send my request", "send the booking again",
+    "send booking again", "send the details again", "send details again", "forward it again",
+    "forward the request", "repeat the request", "share it again", "send confirmation again",
+    "request again", "send the message again", "send to the driver again",
+    "أرسل الطلب مرة أخرى", "أعد إرسال", "ارسل الطلب مرة اخرى", "ابعث الطلب مرة أخرى",
+    "دوبارہ بھیج", "دوبارہ ارسال", "دوبارہ بھیجو",
+    "फिर से भेज", "दोबारा भेज", "फिर भेज",
+    "വീണ്ടും അയക്ക", "വീണ്ടും അയയ്ക്ക",
+    "மீண்டும் அனுப்ப", "மறுபடியும் அனுப்ப",
+    "আবার পাঠ", "পুনরায় পাঠ",
+    "ipadala muli", "muling ipadala", "ipadala ulit",
+)
+
+
+def wants_resend(text: str) -> bool:
+    """True when the customer asks us to send the request again."""
+    raw = (text or "").lower()
+    return any(phrase in raw for phrase in _RESEND_PHRASES)
+
+
 def wants_human(text: str) -> bool:
     """True when the customer asks for a real person, in any supported language."""
     raw = (text or "").lower()
@@ -726,6 +813,29 @@ def parse_time_slot(text: str) -> str | None:
             return None
         if hour in _HOUR_BLOCK:
             return _HOUR_BLOCK[hour]
+    return None
+
+
+def parse_clock_label(text: str) -> str | None:
+    """Return the exact clock the customer said, for display next to the window.
+
+    The booking itself still uses fixed dispatch windows, but showing "9:00 pm"
+    next to the night window proves the request was heard rather than rounded
+    silently. Only explicit clock forms (am/pm or HH:MM) qualify.
+    """
+    raw = " ".join(normalize_digits(text or "").lower().split())
+    if not raw:
+        return None
+    match = re.search(r"\b(\d{1,2})(?::([0-5]\d))?\s*(am|pm)\b", raw)
+    if match:
+        hour = int(match.group(1))
+        minute = int(match.group(2) or 0)
+        if not 1 <= hour <= 12:
+            return None
+        return f"{hour}:{minute:02d} {match.group(3)}"
+    match = re.search(r"\b([01]?\d|2[0-3]):([0-5]\d)\b", raw)
+    if match:
+        return f"{int(match.group(1)):02d}:{match.group(2)}"
     return None
 
 

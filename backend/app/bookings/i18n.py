@@ -942,6 +942,14 @@ _EXTRA_MESSAGES: dict[str, dict[str, str]] = {
             "Since this changes the plan, I'm checking with our drivers again. I'll message you "
             "the moment it's confirmed — no guessing. 🍦"
         ),
+        "resend_sent": (
+            "I've sent your request to our drivers again. I'll message you the moment someone "
+            "accepts — no guessing. 🍦"
+        ),
+        "resend_no_driver": (
+            "I checked again, but no driver has picked this up yet. I've flagged it for our team "
+            "so a real person can help — I won't pretend it's confirmed. 🍦"
+        ),
         "new_booking_location": (
             "I'd love to help with another van. 🍦 Where is the new celebration happening?"
         ),
@@ -961,6 +969,13 @@ _EXTRA_MESSAGES: dict[str, dict[str, str]] = {
         "change_checking_drivers": (
             "بما أن الخطة تغيّرت، سأتحقق من سائقينا مرة أخرى. سأخبرك فور التأكيد — بدون تخمين. 🍦"
         ),
+        "resend_sent": (
+            "أرسلت طلبك إلى سائقينا مرة أخرى. سأخبرك فور قبول أحدهم — بدون تخمين. 🍦"
+        ),
+        "resend_no_driver": (
+            "تحققت مرة أخرى، لكن لم يتوفر سائق بعد. أبلغت فريقنا ليتابع الأمر شخصياً — "
+            "لن أدّعي أنه مؤكد. 🍦"
+        ),
         "new_booking_location": "يسعدني مساعدتك بفان آخر. 🍦 أين سيقام الاحتفال الجديد؟",
     },
     "ur": {
@@ -969,6 +984,14 @@ _EXTRA_MESSAGES: dict[str, dict[str, str]] = {
         "change_checking_drivers": (
             "چونکہ منصوبہ بدل گیا ہے، میں دوبارہ ڈرائیوروں سے تصدیق کر رہا ہوں۔ تصدیق ہوتے ہی "
             "بتاؤں گا — اندازہ نہیں لگاؤں گا۔ 🍦"
+        ),
+        "resend_sent": (
+            "میں نے آپ کی درخواست دوبارہ ہمارے ڈرائیوروں کو بھیج دی ہے۔ جیسے ہی کوئی قبول کرے گا "
+            "میں بتاؤں گا — اندازہ نہیں لگاؤں گا۔ 🍦"
+        ),
+        "resend_no_driver": (
+            "میں نے دوبارہ چیک کیا، لیکن ابھی تک کوئی ڈرائیور دستیاب نہیں۔ میں نے ٹیم کو بتا دیا "
+            "ہے تاکہ کوئی شخص خود دیکھے — میں جھوٹی تصدیق نہیں کروں گا۔ 🍦"
         ),
         "new_booking_location": "مجھے ایک اور وین میں مدد کرنے میں خوشی ہوگی۔ 🍦 نئی تقریب کہاں ہو رہی ہے؟",
     },
@@ -979,6 +1002,14 @@ _EXTRA_MESSAGES: dict[str, dict[str, str]] = {
             "चूँकि योजना बदल गई है, मैं दोबारा ड्राइवरों से पुष्टि कर रहा हूँ। पुष्टि होते ही "
             "बताऊँगा — अंदाज़ा नहीं लगाऊँगा। 🍦"
         ),
+        "resend_sent": (
+            "मैंने आपका अनुरोध दोबारा हमारे ड्राइवरों को भेज दिया है। जैसे ही कोई स्वीकार करेगा, "
+            "मैं बता दूँगा — अंदाज़ा नहीं लगाऊँगा। 🍦"
+        ),
+        "resend_no_driver": (
+            "मैंने दोबारा जाँच की, लेकिन अभी कोई ड्राइवर उपलब्ध नहीं है। मैंने टीम को बता दिया "
+            "है ताकि कोई व्यक्ति देखे — मैं झूठी पुष्टि नहीं करूँगा। 🍦"
+        ),
         "new_booking_location": "मुझे एक और वैन में मदद करने में खुशी होगी। 🍦 नया जश्न कहाँ हो रहा है?",
     },
     "ml": {
@@ -987,6 +1018,14 @@ _EXTRA_MESSAGES: dict[str, dict[str, str]] = {
         "change_checking_drivers": (
             "പ്ലാൻ മാറിയതിനാൽ ഞാൻ വീണ്ടും ഡ്രൈവർമാരോട് ചോദിക്കുന്നു. സ്ഥിരീകരിച്ചാൽ ഉടൻ "
             "അറിയിക്കാം — ഊഹിക്കില്ല. 🍦"
+        ),
+        "resend_sent": (
+            "നിങ്ങളുടെ അഭ്യർത്ഥന ഞാൻ വീണ്ടും ഡ്രൈവർമാർക്ക് അയച്ചു. ആരെങ്കിലും സ്വീകരിച്ചാൽ "
+            "ഉടൻ അറിയിക്കാം — ഊഹിക്കില്ല. 🍦"
+        ),
+        "resend_no_driver": (
+            "വീണ്ടും പരിശോധിച്ചു, പക്ഷേ ഇപ്പോൾ ഡ്രൈവർ ലഭ്യമല്ല. ഒരു യഥാർത്ഥ വ്യക്തി "
+            "നോക്കാൻ ടീമിനെ അറിയിച്ചു — സ്ഥിരീകരിച്ചതായി ഞാൻ നടിക്കില്ല. 🍦"
         ),
         "new_booking_location": "മറ്റൊരു വാൻ ബുക്ക് ചെയ്യാൻ സന്തോഷം. 🍦 പുതിയ ആഘോഷം എവിടെയാണ്?",
     },
@@ -997,6 +1036,14 @@ _EXTRA_MESSAGES: dict[str, dict[str, str]] = {
             "திட்டம் மாறியதால், டிரைவர்களிடம் மீண்டும் சரிபார்க்கிறேன். உறுதியானதும் உடனே "
             "சொல்கிறேன் — ஊகிக்க மாட்டேன். 🍦"
         ),
+        "resend_sent": (
+            "உங்கள் கோரிக்கையை மீண்டும் டிரைவர்களுக்கு அனுப்பிவிட்டேன். யாராவது "
+            "ஏற்றுக்கொண்டால் உடனே சொல்கிறேன் — ஊகிக்க மாட்டேன். 🍦"
+        ),
+        "resend_no_driver": (
+            "மீண்டும் சரிபார்த்தேன், இன்னும் டிரைவர் கிடைக்கவில்லை. உண்மையான நபர் பார்க்க "
+            "டீமுக்கு தெரிவித்துள்ளேன் — உறுதியானது போல் நடிக்க மாட்டேன். 🍦"
+        ),
         "new_booking_location": "இன்னொரு வேனுக்கு உதவ மகிழ்ச்சி. 🍦 புதிய கொண்டாட்டம் எங்கே?",
     },
     "bn": {
@@ -1005,6 +1052,14 @@ _EXTRA_MESSAGES: dict[str, dict[str, str]] = {
         "change_checking_drivers": (
             "পরিকল্পনা বদলেছে বলে আমি আবার ড্রাইভারদের সাথে যাচাই করছি। নিশ্চিত হলে সাথে সাথে "
             "জানাব — অনুমান করব না। 🍦"
+        ),
+        "resend_sent": (
+            "আমি আপনার অনুরোধ আবার আমাদের ড্রাইভারদের কাছে পাঠিয়েছি। কেউ গ্রহণ করলে সাথে সাথে "
+            "জানাব — অনুমান করব না। 🍦"
+        ),
+        "resend_no_driver": (
+            "আবার যাচাই করেছি, তবে এখনও কোনো ড্রাইভার পাওয়া যায়নি। একজন সত্যিকারের মানুষ দেখবে "
+            "বলে টিমকে জানিয়েছি — নিশ্চিত হওয়ার ভান করব না। 🍦"
         ),
         "new_booking_location": "আরেকটি ভ্যানে সাহায্য করতে ভালো লাগবে। 🍦 নতুন অনুষ্ঠান কোথায়?",
     },
@@ -1016,6 +1071,14 @@ _EXTRA_MESSAGES: dict[str, dict[str, str]] = {
         "change_checking_drivers": (
             "Dahil nagbago ang plano, tinitingnan ko muli ang mga driver. Sasabihin ko agad kapag "
             "kumpirmado — hindi ako maghuhula. 🍦"
+        ),
+        "resend_sent": (
+            "Pinadala ko muli ang request mo sa mga driver namin. Sasabihin ko agad kapag may "
+            "tumanggap — hindi ako maghuhula. 🍦"
+        ),
+        "resend_no_driver": (
+            "Sinuri ko muli, pero wala pang driver na available. Sinabihan ko na ang team para "
+            "may tunay na tao na tumingin — hindi ako magpapanggap na kumpirmado. 🍦"
         ),
         "new_booking_location": "Gusto kong tumulong sa isa pang van. 🍦 Saan ang bagong selebrasyon?",
     },

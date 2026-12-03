@@ -34,7 +34,9 @@ from backend.app.bookings.parsing import (
     detect_language,
     is_greeting,
     is_no,
+    is_social_acknowledgement,
     is_yes,
+    parse_clock_label,
     parse_date_detail,
     parse_headcount,
     parse_location_input,
@@ -45,6 +47,7 @@ from backend.app.bookings.parsing import (
     wants_human,
     wants_new_booking,
     wants_reschedule,
+    wants_resend,
 )
 from backend.app.catalog.service import get_business, get_business_settings
 from backend.app.conversations import service as conv
@@ -131,6 +134,7 @@ _NON_PLACE_STARTS = (
     "thanks", "thank", "ok", "okay", "great", "lovely", "perfect", "nice",
     "good", "cool", "sounds", "bye", "see", "yes", "no", "sure", "hello",
     "hi", "hey", "please", "sorry", "wow", "awesome", "amazing", "cheers",
+    "oh", "ohh", "ooh", "ah", "aw", "aww",
 )
 
 
@@ -382,6 +386,9 @@ class BookingAgent:
         stage = str(flow.get("stage") or STAGE_LANGUAGE)
         if stage in (STAGE_CANCEL_CONFIRM, STAGE_RESCHEDULE_DATE, STAGE_RESCHEDULE_TIME):
             return None
+        # Never let a thank-you/bye mutate the draft or an existing booking.
+        if is_social_acknowledgement(text):
+            return None
 
         pending = str(flow.get("change_pending") or "")
         intent = wants_change(text) or bool(pending)
@@ -443,6 +450,7 @@ class BookingAgent:
             )
         )
         slot = parse_time_slot(text)
+        clock = parse_clock_label(text)
         date_result = parse_date_detail(text, _today(self.timezone))
         headcount = parse_headcount(text)
 
@@ -455,6 +463,8 @@ class BookingAgent:
 
         if slot and (target in (None, "time") or intent):
             changes["time"] = slot
+            if clock:
+                changes["requested_time"] = clock
         if date_result.value and (target in (None, "date") or intent):
             changes["date"] = date_result.value
         # A guest count can accompany a location change ("move it to Al Barsha and
@@ -506,6 +516,8 @@ class BookingAgent:
         return changes, None, None
 
     def _clean_location_value(self, text: str) -> str:
+        if is_social_acknowledgement(text):
+            return ""
         value = " ".join((text or "").split())
         if not value:
             return ""
@@ -571,6 +583,8 @@ class BookingAgent:
         flow.pop("change_pending", None)
         for field_name, value in changes.items():
             flow[field_name] = value
+        if "time" in changes and "requested_time" not in changes:
+            flow.pop("requested_time", None)
 
         if changes.get("name"):
             customer.verified_name = str(changes["name"])
@@ -635,6 +649,11 @@ class BookingAgent:
         for field_name in ("name", "headcount", "date", "time", "location"):
             if field_name in changes:
                 flow[field_name] = changes[field_name]
+        if "time" in changes:
+            if "requested_time" in changes:
+                flow["requested_time"] = changes["requested_time"]
+            else:
+                flow.pop("requested_time", None)
         flow["stage"] = STAGE_DONE
         flow["booking_id"] = updated.id
         self._save(conversation, flow)
@@ -708,6 +727,8 @@ class BookingAgent:
     def _looks_like_place(self, text: str) -> bool:
         cleaned = (text or "").strip().rstrip("?.!، ")
         if not cleaned:
+            return False
+        if is_social_acknowledgement(cleaned):
             return False
         words = cleaned.split()
         if len(words) < 2:
@@ -868,6 +889,11 @@ class BookingAgent:
         if not slot:
             return AgentReply(t(lang, "time_invalid") + "\n\n" + t(lang, "ask_time", slots=slot_message(lang)))
         flow["time"] = slot
+        requested = parse_clock_label(text)
+        if requested:
+            flow["requested_time"] = requested
+        else:
+            flow.pop("requested_time", None)
         flow["stage"] = STAGE_REVIEW
         self._save(conversation, flow)
         return AgentReply(self._review_text(flow) + "\n\n" + t(lang, "confirm_yes_hint"))
@@ -877,13 +903,17 @@ class BookingAgent:
     def _review_text(self, flow: dict[str, Any]) -> str:
         lang = normalize_language(str(flow.get("language") or "en"))
         location = flow.get("location") or {}
+        time_label = _slot_label(lang, str(flow.get("time", "")))
+        requested = str(flow.get("requested_time") or "").strip()
+        if requested:
+            time_label = f"{time_label} · {requested}"
         lines = [
             t(lang, "review_header"),
             f"• {t(lang, 'summary_name')}: {flow.get('name', '')}",
             f"• {t(lang, 'summary_location')}: {location.get('address_text', '')}",
             f"• {t(lang, 'summary_headcount')}: {flow.get('headcount', 0)}",
             f"• {t(lang, 'summary_date')}: {format_date_human(str(flow.get('date', '')), lang)}",
-            f"• {t(lang, 'summary_time')}: {_slot_label(lang, str(flow.get('time', '')))}",
+            f"• {t(lang, 'summary_time')}: {time_label}",
             "",
             t(lang, "review_footer"),
         ]
@@ -966,6 +996,12 @@ class BookingAgent:
         location = flow.get("location") or {}
         business = self.business
         assert business is not None
+        requested_time = str(flow.get("requested_time") or "").strip()
+        customer_note = str(flow.get("note") or "").strip()
+        if requested_time:
+            customer_note = (
+                f"{customer_note} | Requested time: {requested_time}".strip(" |")
+            )
         draft = bookings.DraftBooking(
             customer_name=str(flow.get("name") or customer.verified_name or "Customer"),
             language=lang,
@@ -980,7 +1016,7 @@ class BookingAgent:
             headcount=int(flow.get("headcount") or 0),
             event_date=str(flow.get("date") or ""),
             time_slot=str(flow.get("time") or ""),
-            customer_note=str(flow.get("note") or ""),
+            customer_note=customer_note,
         )
         outcome = bookings.submit_booking(
             self.db,
@@ -1034,6 +1070,12 @@ class BookingAgent:
             reset["stage"] = STAGE_LOCATION
             self._save(conversation, reset)
             return AgentReply(t(lang, "new_booking_location"))
+
+        # "Can you send the request again?" is a real action, never an AI guess.
+        if wants_resend(text):
+            if booking is None:
+                return AgentReply(t(lang, "booking_not_found"))
+            return self._resend(booking, lang)
 
         if booking is not None and wants_cancel(text):
             if booking.status in bookings.CLOSED_STATUSES:
@@ -1107,8 +1149,18 @@ class BookingAgent:
         ):
             return AgentReply(self._status_text(booking, lang))
 
-        if booking is not None and is_yes(text) and booking.status == bookings.CONFIRMED:
-            return AgentReply(t(lang, "thanks", name=booking.customer_name))
+        if (
+            booking is not None
+            and is_yes(text)
+            and booking.status not in bookings.CLOSED_STATUSES
+        ):
+            # A repeated "yes" after submission is not a new instruction: answer
+            # with the real current state instead of "I didn't understand".
+            return AgentReply(self._status_text(booking, lang))
+
+        # A thank-you/bye after submission is social glue, not a new address.
+        if is_social_acknowledgement(text):
+            return AgentReply(t(lang, "ask_anything_else"))
 
         if is_greeting(text) and flow.get("name"):
             return AgentReply(t(lang, "greeting_return", name=flow["name"]))
@@ -1158,6 +1210,18 @@ class BookingAgent:
         return AgentReply(
             t(lang, "not_understood", hint=t(lang, "ask_anything_else"))
         )
+
+    def _resend(self, booking, lang: str) -> AgentReply:
+        outcome = bookings.resend_booking_request(
+            self.db, self.settings, booking, provider=None
+        )
+        if outcome.result in {"offer_sent", "offer_resent"}:
+            return AgentReply(t(lang, "resend_sent"))
+        if outcome.result == "no_driver":
+            return AgentReply(t(lang, "resend_no_driver"))
+        # Confirmed or closed: state the real current position rather than
+        # claiming a new request was sent.
+        return AgentReply(self._status_text(outcome.booking, lang))
 
     def _status_text(self, booking, lang: str) -> str:
         from backend.app.bookings.service import booking_driver
@@ -1323,6 +1387,8 @@ class BookingAgent:
         if stage == STAGE_NAME and parse_name(text):
             return False
         if asks_booking_status(text):
+            return False
+        if wants_resend(text):
             return False
         if is_yes(text) or is_no(text) or wants_cancel(text) or wants_reschedule(text):
             return False

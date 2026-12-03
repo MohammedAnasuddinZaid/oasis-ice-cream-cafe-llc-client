@@ -95,6 +95,11 @@
       const el = document.createElement('div');
       el.className = 'job';
       const maps = job.maps_url ? `<a href="${job.maps_url}" target="_blank" rel="noopener">Open map</a>` : '';
+      const note = job.response_note
+        ? `<div class="kv"><b>Your note:</b> ${job.response_note}</div>` : '';
+      const responded = job.responded_at
+        ? `<div class="kv"><b>Responded:</b> ${String(job.responded_at).replace('T', ' ').slice(0, 16)}</div>`
+        : '';
       el.innerHTML = `
         <div class="top">
           <span class="ref">${job.reference} · ${job.customer_name || 'Customer'}</span>
@@ -103,6 +108,7 @@
         <div class="kv"><b>Guests:</b> ${job.headcount}</div>
         <div class="kv"><b>Where:</b> ${job.address_text || job.area || '—'} ${maps}</div>
         <div class="kv"><b>Area:</b> ${job.area || '—'}</div>
+        ${note}${responded}
       `;
       if (actions) {
         const row = document.createElement('div');

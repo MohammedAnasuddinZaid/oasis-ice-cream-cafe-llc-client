@@ -56,6 +56,13 @@ class DispatchOutcome:
 
 
 @dataclass
+class ResendOutcome:
+    booking: Booking
+    result: str
+    driver: Driver | None = None
+
+
+@dataclass
 class DraftBooking:
     customer_name: str
     language: str = "en"
@@ -606,6 +613,64 @@ def driver_reject(
         offered_driver=next_driver,
         intervention_needed=booking.needs_intervention,
     )
+
+
+def resend_booking_request(
+    db: Session,
+    settings: Settings,
+    booking: Booking,
+    *,
+    provider: MessagingProvider | None = None,
+) -> ResendOutcome:
+    """Honestly re-send a pending request, or report the real current state.
+
+    A customer asking "send the request again" gets one of four true outcomes:
+    the request is re-sent to the current/next driver, the booking is already
+    confirmed, it is closed, or no driver is free. We never fabricate a send.
+    """
+    if booking.status in CLOSED_STATUSES:
+        return ResendOutcome(booking=booking, result="closed")
+    if booking.status == CONFIRMED:
+        return ResendOutcome(
+            booking=booking, result="confirmed", driver=booking_driver(db, booking)
+        )
+    if booking.status == AWAITING_CUSTOMER:
+        return ResendOutcome(
+            booking=booking, result="awaiting", driver=booking_driver(db, booking)
+        )
+
+    pending = db.scalar(
+        select(DispatchOffer)
+        .where(
+            DispatchOffer.booking_id == booking.id,
+            DispatchOffer.status == "PENDING",
+        )
+        .order_by(DispatchOffer.created_at.desc())
+        .limit(1)
+    )
+    if pending is not None:
+        driver = db.get(Driver, pending.driver_id)
+        if driver is not None:
+            _notify_driver(db, settings, booking, driver, pending, provider=provider)
+            record_event(
+                db,
+                booking,
+                "request_resent",
+                actor_type="customer",
+                details={"driver_id": driver.id, "driver_name": driver.name},
+                commit=False,
+            )
+            db.commit()
+            db.refresh(booking)
+            return ResendOutcome(booking=booking, result="offer_resent", driver=driver)
+
+    driver = offer_next_driver(
+        db, settings, booking, provider=provider, reoffer=False
+    )
+    if driver is None:
+        return ResendOutcome(booking=booking, result="no_driver")
+    db.refresh(booking)
+    return ResendOutcome(booking=booking, result="offer_sent", driver=driver)
 
 
 def admin_assign_driver(
@@ -1271,6 +1336,7 @@ def driver_jobs(db: Session, driver_id: str) -> list[dict[str, Any]]:
                 "offer_id": offer.id,
                 "offer_status": offer.status,
                 "offer_message": offer.message,
+                "response_note": offer.response_note,
                 "offered_at": offer.created_at.isoformat(),
                 "responded_at": offer.responded_at.isoformat() if offer.responded_at else None,
             }

@@ -1392,7 +1392,13 @@ def get_booking_detail(
 ) -> dict:
     booking = bookings.get_booking(db, booking_id)
     payload = bookings.booking_out(db, booking)
-    payload["offers"] = [bookings.offer_out(o) for o in bookings.offers_for(db, booking)]
+    offer_items = []
+    for offer in bookings.offers_for(db, booking):
+        item = bookings.offer_out(offer)
+        driver = db.get(Driver, offer.driver_id)
+        item["driver_name"] = driver.name if driver else None
+        offer_items.append(item)
+    payload["offers"] = offer_items
     payload["events"] = [
         {
             "id": e.id,

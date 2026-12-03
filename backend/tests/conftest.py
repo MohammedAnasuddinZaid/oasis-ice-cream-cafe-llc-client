@@ -25,6 +25,14 @@ from backend.app.main import app
 from backend.app.seed import load_seed
 
 
+@pytest.fixture(autouse=True)
+def _fresh_settings() -> Generator[None, None, None]:
+    """Keep settings isolation even when a test mutates environment variables."""
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
+
+
 @pytest.fixture()
 def db(tmp_path: Path) -> Generator[Session, None, None]:
     db_path = tmp_path / "test.db"

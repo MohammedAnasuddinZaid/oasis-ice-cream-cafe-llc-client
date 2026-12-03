@@ -239,7 +239,10 @@
       document.querySelectorAll('.booking').forEach(el => el.classList.toggle('selected', el.dataset.id === id));
       const b = await api('/bookings/' + encodeURIComponent(id));
       currentBooking = b;
-      const offers = (b.offers || []).map(o => `<div class="event">Offer · driver ${esc(o.driver_id)} · <b>${esc(o.status)}</b>${o.response_note ? ' · '+esc(o.response_note) : ''}</div>`).join('') || '<div class="muted">No offers yet.</div>';
+      const offers = (b.offers || []).map(o => {
+        const when = o.responded_at ? ' · ' + esc(String(o.responded_at).replace('T',' ').slice(0,16)) : '';
+        return `<div class="event">Offer · <b>${esc(o.driver_name || o.driver_id)}</b> · <b>${esc(o.status)}</b>${o.response_note ? ' · '+esc(o.response_note) : ''}${when}</div>`;
+      }).join('') || '<div class="muted">No offers yet.</div>';
       const events = (b.events || []).slice().reverse().map(e => `<div class="event">${esc((e.created_at||'').replace('T',' ').slice(0,16))} · <b>${esc(e.event_type)}</b> · ${esc(e.actor_type)}</div>`).join('') || '<div class="muted">No events yet.</div>';
       const notes = (b.notifications || []).slice().reverse().map(n => `<div class="event">→ ${esc(n.recipient_type)} · ${esc(n.purpose)} · <b>${esc(n.status)}</b>${n.simulated ? ' (simulated)' : ''}<br><span class="muted">${esc(n.text)}</span></div>`).join('') || '<div class="muted">No messages yet.</div>';
       const map = b.maps_url ? `<a href="${esc(b.maps_url)}" target="_blank" rel="noopener">Open map</a>` : '';
