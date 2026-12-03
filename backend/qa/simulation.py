@@ -764,7 +764,9 @@ def unknown_location_asks_again(sim: Sim) -> None:
     sender = sim.sender("unknown")
     _start(sim, sender)
     sim.send(sender, "My name is Asha")
-    reply = sim.send(sender, "asdf qwerty zzz")
+    # Exact placeholder phrasing from the reported transcript must never be
+    # accepted as a real pin or address.
+    reply = sim.send(sender, "Here is my location pin")
     sim.check_contains("asks for location again", reply, "location")
     sim.check("no booking created", sim.booking(sender) is None)
 

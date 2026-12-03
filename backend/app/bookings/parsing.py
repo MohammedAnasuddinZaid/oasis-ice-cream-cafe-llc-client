@@ -213,6 +213,12 @@ _QUESTION_STARTS = (
     "ano", "saan", "kailan", "paano", "magkano", "meron",
 )
 
+_CALL_ME_IDIOMS = (
+    r"call\s+me", r"they\s+call\s+me", r"you\s+can\s+call\s+me", r"you\s+may\s+call\s+me",
+    r"you\s+could\s+call\s+me", r"you\s+should\s+call\s+me", r"you\s+will\s+call\s+me",
+    r"people\s+call\s+me", r"everyone\s+call\s+me", r"anyone\s+call\s+me",
+)
+
 _NAME_PREFIXES = (
     r"my name is", r"my name's", r"i am", r"i'm", r"im", r"this is", r"call me",
     r"it's", r"its", r"name is",
@@ -783,6 +789,10 @@ def parse_time_slot(text: str) -> str | None:
     raw = " ".join(normalize_digits(text or "").lower().split())
     if not raw:
         return None
+    # Numbered window-menu selection: "5" means window 5 (evening, 18:00-20:00).
+    menu_match = re.fullmatch(r"([1-6])", raw)
+    if menu_match:
+        return TIME_SLOTS[int(menu_match.group(1)) - 1]
     for slot in TIME_SLOTS:
         start, end = slot.split("-")
         if slot in raw or f"{start}-{end}" in raw or f"{start} to {end}" in raw:
@@ -883,12 +893,22 @@ _NAME_LEAD_INS = (
     r"hi", r"hello", r"hey", r"actually", r"oh", r"by\s+the\s+way",
 )
 
+# "call me" style idioms may sit behind an unrelated leading word
+# ("humm call me sad" -> the name is "Sad"), so the idiom may be preceded by one
+# word and still be stripped.
 _NAME_PREFIX_RE = re.compile(
     r"^(?:(?:" + "|".join(_NAME_LEAD_INS) + r")\b[\s,]*)*"
-    r"(?:(?:call\s+me|they\s+call\s+me|you\s+can\s+call\s+me|"
-    r"change\s+my\s+name\s+to|change\s+name\s+to|my\s+name(?:'s|\s+is)?|"
-    r"name\s+is|name\s+to|i\s+am|i'm|im|this\s+is|it'?s|i\s+go\s+by)"
-    r"\b[\s,]*)?",
+    r"(?:(?:[a-z][a-z0-9'’\-]*[\s,]+)?(?:"
+    + "|".join(
+        _CALL_ME_IDIOMS
+        + _NAME_PREFIXES
+        + (
+            r"change\s+my\s+name\s+to",
+            r"change\s+name\s+to",
+            r"rename\s+me",
+        )
+    )
+    + r"))?\b[\s,]*",
     re.IGNORECASE,
 )
 

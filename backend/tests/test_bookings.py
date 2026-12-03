@@ -92,6 +92,8 @@ def test_headcount_and_time_parsing() -> None:
     assert parse_headcount("6pm") is None
     assert parse_time_slot("6 pm") == "18:00-20:00"
     assert parse_time_slot("evening") == "18:00-20:00"
+    # Numbered window-menu selection must be honoured ("5" -> evening window).
+    assert parse_time_slot("5") == "18:00-20:00"
     assert parse_time_slot("no idea") is None
 
 
@@ -381,6 +383,10 @@ def test_parse_name_strips_conversational_lead_ins() -> None:
     assert parse_name("just Anas") == "Anas"
     assert parse_name("Anas") == "Anas"
     assert parse_name("what should I call you?") is None
+    # From the reported transcript: the "call me" idiom after an unrelated
+    # leading word must still strip the idiom, not store the raw sentence.
+    assert parse_name("humm call me sad") == "Sad"
+    assert parse_name("Humm Call Me Sad") == "Sad"
 
 
 def test_headcount_understands_natural_phrases() -> None:
