@@ -1549,6 +1549,16 @@ def list_drivers(
     return {"items": [bookings.driver_out(d) for d in drivers]}
 
 
+@router.get("/drivers/{driver_id}")
+def get_driver_detail(
+    driver_id: str,
+    db: Session = Depends(get_db),
+    _admin: AdminUser = Depends(require_admin),
+) -> dict:
+    """Driver 360: profile, assignment/offer history and performance stats."""
+    return bookings.driver_detail(db, driver_id)
+
+
 @router.post("/drivers", status_code=201, dependencies=[Depends(require_csrf)])
 def create_driver_endpoint(
     payload: dict = Body(default_factory=dict),

@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session
 from backend.app.bookings.i18n import SLOT_KEYS, format_date_human, normalize_language, t
 from backend.app.bookings.location import maps_link
 from backend.app.config import Settings
-from backend.app.db.base import utcnow
+from backend.app.db.base import as_utc, utcnow
 from backend.app.db.models.booking import (
     Booking,
     BookingEvent,
@@ -507,6 +507,23 @@ def driver_accept(
     if booking.status not in {PENDING_DISPATCH, OFFERED, RESCHEDULE_REQUESTED}:
         raise InvalidInput("This booking is not open for acceptance")
 
+    if offer.expires_at is not None and as_utc(offer.expires_at) < utcnow():
+        # An offer that was never answered in time is expired, never accepted.
+        offer.status = "EXPIRED"
+        offer.responded_at = offer.responded_at or utcnow()
+        record_event(
+            db,
+            booking,
+            "offer_expired",
+            actor_type="system",
+            details={"driver_id": driver.id, "driver_name": driver.name},
+            commit=False,
+        )
+        booking.status = PENDING_DISPATCH
+        db.commit()
+        db.refresh(booking)
+        raise InvalidInput("This offer has expired. Please ask the team to send a fresh offer.")
+
     offer.status = "ACCEPTED"
     offer.response_note = note[:1000]
     offer.responded_at = utcnow()
@@ -575,6 +592,23 @@ def driver_reject(
     driver = db.get(Driver, driver_id)
     if booking is None or driver is None:
         raise NotFound("Booking or driver not found")
+
+    if offer.expires_at is not None and as_utc(offer.expires_at) < utcnow():
+        # An unanswered offer that passed its deadline is expired, not rejected.
+        offer.status = "EXPIRED"
+        offer.responded_at = offer.responded_at or utcnow()
+        record_event(
+            db,
+            booking,
+            "offer_expired",
+            actor_type="system",
+            details={"driver_id": driver.id, "driver_name": driver.name},
+            commit=False,
+        )
+        booking.status = PENDING_DISPATCH
+        db.commit()
+        db.refresh(booking)
+        raise InvalidInput("This offer has expired. Please ask the team to send a fresh offer.")
 
     offer.status = "REJECTED"
     offer.response_note = note[:1000]
@@ -1296,6 +1330,59 @@ def driver_out(driver: Driver) -> dict[str, Any]:
         "active": driver.active,
         "notes": driver.notes,
         "last_login_at": driver.last_login_at.isoformat() if driver.last_login_at else None,
+    }
+
+
+def driver_detail(db: Session, driver_id: str) -> dict[str, Any]:
+    """Driver 360 snapshot: profile, offer history and honest performance stats."""
+
+    driver = db.get(Driver, driver_id)
+    if driver is None:
+        raise NotFound("Driver not found")
+
+    offers = list(
+        db.scalars(
+            select(DispatchOffer)
+            .where(DispatchOffer.driver_id == driver_id)
+            .order_by(DispatchOffer.created_at.asc())
+        ).all()
+    )
+    decided = [o for o in offers if o.status in {"ACCEPTED", "REJECTED"}]
+    accepted = [o for o in decided if o.status == "ACCEPTED"]
+    rejected = [o for o in decided if o.status == "REJECTED"]
+    responded = [o for o in offers if o.status in {"ACCEPTED", "REJECTED"}]
+
+    completed_bookings = list(
+        db.scalars(
+            select(Booking)
+            .where(Booking.driver_id == driver_id, Booking.status == COMPLETED)
+            .order_by(Booking.created_at.asc())
+        ).all()
+    )
+
+    history: list[dict[str, Any]] = []
+    for offer in offers:
+        booking = db.get(Booking, offer.booking_id)
+        history.append(
+            {
+                "offer": offer_out(offer),
+                "booking_reference": booking.reference if booking else None,
+                "booking_status": booking.status if booking else None,
+            }
+        )
+
+    return {
+        "driver": driver_out(driver),
+        "performance": {
+            "offers_sent": len(offers),
+            "accepted": len(accepted),
+            "rejected": len(rejected),
+            "responded": len(responded),
+            "response_rate": (len(responded) / len(offers)) if offers else None,
+            "acceptance_rate": (len(accepted) / len(decided)) if decided else None,
+            "completed_services": len(completed_bookings),
+        },
+        "history": history,
     }
 
 

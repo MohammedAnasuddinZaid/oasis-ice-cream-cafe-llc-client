@@ -8,7 +8,9 @@ rules and the three connected views (customer, admin, driver).
 from __future__ import annotations
 
 from datetime import date, timedelta
+from uuid import uuid4
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -31,8 +33,10 @@ from backend.app.catalog.service import get_business
 from backend.app.config import get_settings
 from backend.app.conversations.service import get_or_create_conversation
 from backend.app.customers.service import get_or_create_customer
+from backend.app.db.base import utcnow
 from backend.app.db.models.booking import Booking, DispatchOffer, Driver
 from backend.app.db.models.conversation import Message
+from backend.app.errors import InvalidInput
 from backend.app.security.auth import create_admin
 
 FUTURE_DATE = (date.today() + timedelta(days=30)).isoformat()
@@ -334,6 +338,38 @@ def test_admin_can_create_a_driver(client: TestClient, db: Session) -> None:
     assert created.json()["phone"] == "+971500000099"
 
 
+def test_admin_driver_detail_returns_360_snapshot(client: TestClient, db: Session) -> None:
+    _login_admin(client, db)
+    agent, conversation = _agent(db, "driver360-user")
+    _drive_to_booking(agent, conversation)
+    booking = db.scalar(select(Booking).order_by(Booking.created_at.desc()))
+    assert booking is not None
+    offer = db.scalar(
+        select(DispatchOffer).where(
+            DispatchOffer.booking_id == booking.id, DispatchOffer.status == "PENDING"
+        )
+    )
+    assert offer is not None
+    driver = db.get(Driver, offer.driver_id)
+    assert driver is not None
+
+    detail = client.get(f"/api/admin/drivers/{driver.id}")
+    assert detail.status_code == 200
+    body = detail.json()
+    assert body["driver"]["id"] == driver.id
+    assert body["driver"]["name"] == driver.name
+    assert body["performance"]["offers_sent"] >= 1
+    assert body["history"]
+    assert body["history"][0]["offer"]["status"] == "PENDING"
+    assert body["history"][0]["booking_status"] == booking.status
+
+
+def test_admin_driver_detail_unknown_driver_is_404(client: TestClient, db: Session) -> None:
+    _login_admin(client, db)
+    response = client.get(f"/api/admin/drivers/{uuid4().hex}")
+    assert response.status_code == 404
+
+
 # ------------------------------------------------------------------ driver API
 
 
@@ -368,6 +404,31 @@ def test_driver_portal_accepts_a_job(client: TestClient, db: Session) -> None:
     )
     assert accept.status_code == 200
     assert accept.json()["booking"]["status"] == bookings.CONFIRMED
+
+
+def test_expired_offer_is_refused_and_booking_returns_to_dispatch(db: Session) -> None:
+    agent, conversation = _agent(db, "expired-user")
+    _drive_to_booking(agent, conversation)
+    booking = db.scalar(select(Booking).order_by(Booking.created_at.desc()))
+    assert booking is not None
+    offer = db.scalar(
+        select(DispatchOffer).where(
+            DispatchOffer.booking_id == booking.id, DispatchOffer.status == "PENDING"
+        )
+    )
+    assert offer is not None
+    offer.expires_at = utcnow() - timedelta(seconds=60)
+    db.commit()
+
+    with pytest.raises(InvalidInput):
+        bookings.driver_accept(db, get_settings(), booking.id, offer.driver_id, provider=None)
+
+    db.expire_all()
+    booking = db.get(Booking, booking.id)
+    offer = db.get(DispatchOffer, offer.id)
+    assert booking is not None and offer is not None
+    assert offer.status == "EXPIRED"
+    assert booking.status == bookings.PENDING_DISPATCH
 
 
 # ------------------------------------------------- conversational regressions
