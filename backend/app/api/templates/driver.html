@@ -35,6 +35,18 @@
     .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(240px,1fr)); gap:1rem; }
     .kv { font-size:.88rem; margin:.15rem 0; }
     .kv b { color:#243a33; }
+    select, textarea { width:100%; padding:.7rem .85rem; border:1px solid #cfded8; border-radius:10px; font-size:1rem; margin-bottom:.6rem; font-family:inherit; }
+    .line { display:grid; grid-template-columns: 1.5fr .8fr .9fr auto; gap:.4rem; align-items:center; margin-bottom:.4rem; }
+    .line input, .line select { margin-bottom:0; }
+    .line button { background:#fde8e6; color:#b42318; padding:.55rem .7rem; }
+    .mic { background:#b42318; color:#fff; width:100%; }
+    .mic.listening { background:#7a1a12; animation:pulse 1s infinite; }
+    @keyframes pulse { 50% { opacity:.6; } }
+    .banner { padding:.6rem .8rem; border-radius:10px; font-size:.85rem; margin-bottom:.6rem; }
+    .banner.info { background:#e7f2ee; color:#1f7a5c; }
+    .banner.warn { background:#fff4d6; color:#7a5a00; }
+    .banner.err { background:#fde8e6; color:#b42318; }
+    .missing { color:#b42318; font-weight:600; }
   </style>
 </head>
 <body>
@@ -58,6 +70,18 @@
 
     <section id="portal" class="hidden">
       <div class="card">
+        <h2>My availability</h2>
+        <p class="muted">Tell dispatch whether you can take work. This is separate from your account being active.</p>
+        <select id="availability">
+          <option value="AVAILABLE">Available for work</option>
+          <option value="BUSY">Busy / on a job</option>
+          <option value="UNAVAILABLE">Unavailable</option>
+          <option value="OFF_SHIFT">Off shift</option>
+        </select>
+        <button class="ghost" id="save-avail" style="width:100%">Save availability</button>
+        <p class="muted" id="avail-msg"></p>
+      </div>
+      <div class="card">
         <h2>New job offers</h2>
         <p class="muted hidden" id="offers-empty">No new offers right now. We'll show them here the moment a booking needs you.</p>
         <div id="offers"></div>
@@ -65,6 +89,25 @@
       <div class="card">
         <h2>Your confirmed jobs</h2>
         <div id="confirmed"></div>
+      </div>
+      <div class="card" id="report-card" style="display:none">
+        <h2>Service completion report</h2>
+        <p class="muted" id="report-for"></p>
+        <div class="banner info" id="report-banner"></div>
+        <button class="mic" id="mic">🎤 Speak the report</button>
+        <textarea id="transcript" rows="2" placeholder="Your spoken words appear here — or type what happened."></textarea>
+        <div class="line" style="font-size:.8rem;color:#5b6f68">
+          <span>Item / flavour</span><span>Quantity</span><span>Unit</span><span></span>
+        </div>
+        <div id="lines"></div>
+        <button class="ghost" id="add-line">+ Add line</button>
+        <textarea id="r-notes" rows="2" placeholder="Notes (optional)"></textarea>
+        <textarea id="r-exception" rows="2" placeholder="Any issues or exceptions? (optional)"></textarea>
+        <div class="actions">
+          <button class="accept" id="submit-report">Review &amp; submit</button>
+          <button class="ghost" id="cancel-report">Cancel</button>
+        </div>
+        <p class="muted" id="report-msg"></p>
       </div>
       <div class="card">
         <h2>Past offers</h2>
@@ -74,14 +117,17 @@
   </main>
   <script>
     let csrf = '';
+    let reportBooking = null;
+    let recognition = null;
     const $ = (id) => document.getElementById(id);
 
     async function api(path, opts = {}) {
+      const isForm = opts.body instanceof FormData;
       const res = await fetch('/api/driver' + path, {
         credentials: 'same-origin',
         ...opts,
         headers: {
-          'Content-Type': 'application/json',
+          ...(isForm ? {} : { 'Content-Type': 'application/json' }),
           ...(csrf ? { 'X-CSRF-Token': csrf } : {}),
           ...(opts.headers || {})
         }
@@ -91,29 +137,39 @@
       return data;
     }
 
+    function esc(value) {
+      return String(value == null ? '' : value).replace(/[&<>"']/g, (ch) => (
+        { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]
+      ));
+    }
+
     function jobCard(job, actions) {
       const el = document.createElement('div');
       el.className = 'job';
-      const maps = job.maps_url ? `<a href="${job.maps_url}" target="_blank" rel="noopener">Open map</a>` : '';
+      const maps = job.maps_url ? `<a href="${esc(job.maps_url)}" target="_blank" rel="noopener">Open map</a>` : '';
       const note = job.response_note
-        ? `<div class="kv"><b>Your note:</b> ${job.response_note}</div>` : '';
+        ? `<div class="kv"><b>Your note:</b> ${esc(job.response_note)}</div>` : '';
       const responded = job.responded_at
-        ? `<div class="kv"><b>Responded:</b> ${String(job.responded_at).replace('T', ' ').slice(0, 16)}</div>`
+        ? `<div class="kv"><b>Responded:</b> ${esc(String(job.responded_at).replace('T', ' ').slice(0, 16))}</div>`
+        : '';
+      const report = job.report
+        ? `<div class="kv"><b>Report:</b> ${esc(job.report.status)} (v${esc(job.report.version)})</div>`
         : '';
       el.innerHTML = `
         <div class="top">
-          <span class="ref">${job.reference} · ${job.customer_name || 'Customer'}</span>
-          <span class="when">${job.date_label} · ${job.slot_label}</span>
+          <span class="ref">${esc(job.reference)} · ${esc(job.customer_name || 'Customer')}</span>
+          <span class="when">${esc(job.date_label)} · ${esc(job.slot_label)}</span>
         </div>
-        <div class="kv"><b>Guests:</b> ${job.headcount}</div>
-        <div class="kv"><b>Where:</b> ${job.address_text || job.area || '—'} ${maps}</div>
-        <div class="kv"><b>Area:</b> ${job.area || '—'}</div>
-        ${note}${responded}
+        <div class="kv"><b>Guests:</b> ${esc(job.headcount)}</div>
+        <div class="kv"><b>Where:</b> ${esc(job.address_text || job.area || '—')} ${maps}</div>
+        <div class="kv"><b>Area:</b> ${esc(job.area || '—')}</div>
+        ${note}${responded}${report}
       `;
       if (actions) {
         const row = document.createElement('div');
         row.className = 'actions';
-        row.appendChild(actions);
+        if (Array.isArray(actions)) actions.forEach((b) => row.appendChild(b));
+        else row.appendChild(actions);
         el.appendChild(row);
       }
       return el;
@@ -131,16 +187,163 @@
         const reject = document.createElement('button');
         reject.className = 'reject'; reject.textContent = 'Can’t make it';
         reject.onclick = () => respond(job.offer_id, 'reject');
-        const wrap = document.createElement('div');
-        wrap.appendChild(accept); wrap.appendChild(reject);
-        offers.appendChild(jobCard(job, wrap));
+        offers.appendChild(jobCard(job, [accept, reject]));
       });
       const confirmed = $('confirmed'); confirmed.innerHTML = '';
       if (!data.confirmed.length) confirmed.innerHTML = '<p class="muted">No confirmed jobs yet.</p>';
-      data.confirmed.forEach(job => confirmed.appendChild(jobCard(job, null)));
+      data.confirmed.forEach(job => {
+        let actions = null;
+        if (job.status === 'COMPLETED') {
+          actions = null;
+        } else if (job.report) {
+          const note = document.createElement('span');
+          note.className = 'pill ok';
+          note.textContent = 'Report ' + job.report.status;
+          actions = note;
+        } else {
+          const reportBtn = document.createElement('button');
+          reportBtn.className = 'accept'; reportBtn.textContent = 'Report service';
+          reportBtn.onclick = () => openReport(job);
+          actions = reportBtn;
+        }
+        confirmed.appendChild(jobCard(job, actions));
+      });
       const history = $('history'); history.innerHTML = '';
       if (!data.history.length) history.innerHTML = '<p class="muted">Nothing here yet.</p>';
       data.history.forEach(job => history.appendChild(jobCard(job, null)));
+    }
+
+    function addLine(label = '', quantity = '', unit = 'cups') {
+      const row = document.createElement('div');
+      row.className = 'line';
+      const options = ['cups', 'cones', 'scoops', 'servings', 'litres', 'kg']
+        .map(u => `<option value="${u}"${u === unit ? ' selected' : ''}>${u}</option>`).join('');
+      row.innerHTML = `
+        <input class="l-label" placeholder="Item / flavour" value="${esc(label)}">
+        <input class="l-qty" type="number" min="0" step="0.01" placeholder="Qty" value="${esc(quantity)}">
+        <select class="l-unit">${options}</select>
+        <button type="button" class="remove-line">✕</button>
+      `;
+      row.querySelector('.remove-line').onclick = () => row.remove();
+      $('lines').appendChild(row);
+    }
+
+    function collectLines() {
+      return Array.from(document.querySelectorAll('#lines .line')).map(row => ({
+        label: row.querySelector('.l-label').value.trim(),
+        quantity: row.querySelector('.l-qty').value,
+        unit: row.querySelector('.l-unit').value
+      })).filter(line => line.quantity !== '' && Number(line.quantity) > 0);
+    }
+
+    function openReport(job) {
+      reportBooking = job;
+      $('report-card').style.display = '';
+      $('report-for').textContent = `${job.reference} · ${job.date_label} · ${job.slot_label}`;
+      $('report-banner').textContent = 'Speak or type the report, then review each value before submitting.';
+      $('transcript').value = '';
+      $('r-notes').value = '';
+      $('r-exception').value = '';
+      $('report-msg').textContent = '';
+      $('lines').innerHTML = '';
+      addLine();
+      $('report-card').scrollIntoView({ behavior: 'smooth' });
+    }
+
+    async function transcribeRecording(blob) {
+      const form = new FormData();
+      form.append('file', blob, 'report.webm');
+      const data = await api('/transcribe', { method: 'POST', body: form });
+      $('transcript').value = data.transcript || '';
+      $('report-banner').textContent = data.simulated
+        ? 'Simulated transcription (no audio sent to a paid service). Review before submitting.'
+        : 'Transcription complete. Review before submitting.';
+      applySuggestions(data.suggested);
+    }
+
+    async function parseTyped() {
+      const data = await api('/reports/parse', {
+        method: 'POST',
+        body: JSON.stringify({ text: $('transcript').value })
+      });
+      applySuggestions(data.suggested);
+    }
+
+    function applySuggestions(suggested) {
+      if (!suggested || !suggested.lines || !suggested.lines.length) {
+        if (suggested && suggested.warnings && suggested.warnings.length) {
+          $('report-banner').textContent = suggested.warnings.join(' ');
+        }
+        return;
+      }
+      $('lines').innerHTML = '';
+      suggested.lines.forEach(line => addLine(line.label, line.quantity, line.unit));
+      $('report-banner').textContent = 'Check these values — nothing is saved until you submit.';
+    }
+
+    async function startVoice() {
+      $('report-banner').textContent = 'Listening…';
+      const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+      if (SR) {
+        recognition = new SR();
+        recognition.lang = 'en-US';
+        recognition.interimResults = false;
+        recognition.onresult = (event) => {
+          $('transcript').value = event.results[0][0].transcript;
+          parseTyped().catch(() => {});
+        };
+        recognition.onerror = () => {
+          $('report-banner').textContent = 'Speech recognition was blocked. Please type the report.';
+        };
+        recognition.start();
+        return;
+      }
+      if (!navigator.mediaDevices || !window.MediaRecorder) {
+        $('report-banner').textContent = 'Voice is not supported on this device. Please type the report.';
+        return;
+      }
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        const recorder = new MediaRecorder(stream);
+        const chunks = [];
+        recorder.ondataavailable = (e) => chunks.push(e.data);
+        recorder.onstop = async () => {
+          stream.getTracks().forEach(t => t.stop());
+          $('report-banner').textContent = 'Transcribing…';
+          try { await transcribeRecording(new Blob(chunks, { type: 'audio/webm' })); }
+          catch (err) { $('report-banner').textContent = err.message; }
+        };
+        recorder.start();
+        setTimeout(() => recorder.stop(), 6000);
+      } catch (err) {
+        $('report-banner').textContent = 'Microphone permission denied. Please type the report.';
+      }
+    }
+
+    async function submitReport() {
+      if (!reportBooking) return;
+      const lines = collectLines();
+      if (!lines.length) { $('report-msg').textContent = 'Add at least one quantity and unit.'; return; }
+      const summary = lines.map(l => `${l.quantity} ${l.unit}${l.label ? ' (' + l.label + ')' : ''}`).join(', ');
+      if (!window.confirm('Submit this report?\n\n' + summary)) return;
+      try {
+        await api('/bookings/' + reportBooking.id + '/report', {
+          method: 'POST',
+          body: JSON.stringify({
+            confirm: true,
+            lines,
+            notes: $('r-notes').value,
+            exception_note: $('r-exception').value,
+            voice_transcript: $('transcript').value
+          })
+        });
+        $('report-msg').textContent = 'Submitted. Thank you!';
+        $('report-card').style.display = 'none';
+        reportBooking = null;
+        refresh();
+      } catch (err) {
+        $('report-msg').textContent = err.message;
+      }
     }
 
     async function respond(offerId, action) {
@@ -153,17 +356,41 @@
       refresh();
     }
 
+    $('save-avail').addEventListener('click', async () => {
+      $('avail-msg').textContent = 'Saving...';
+      try {
+        const result = await api('/availability', {
+          method: 'POST',
+          body: JSON.stringify({ status: $('availability').value })
+        });
+        $('avail-msg').textContent = 'Saved: ' + result.status;
+      } catch (err) {
+        $('avail-msg').textContent = err.message;
+      }
+    });
+
+    $('add-line').addEventListener('click', () => addLine());
+    $('cancel-report').addEventListener('click', () => {
+      $('report-card').style.display = 'none';
+      reportBooking = null;
+    });
+    $('submit-report').addEventListener('click', submitReport);
+    $('mic').addEventListener('click', startVoice);
+
     async function boot() {
       try {
         const me = await api('/me');
         csrf = me.csrf;
         $('who').textContent = (me.name || 'Driver') + (me.vehicle_label ? ' · ' + me.vehicle_label : '');
+        if (me.availability && me.availability.status) {
+          $('availability').value = me.availability.status;
+        }
         $('login').classList.add('hidden');
         $('portal').classList.remove('hidden');
         $('logout').classList.remove('hidden');
         refresh();
       } catch (err) {
-        $('login').classList.remove('hidden');
+        $('login').classList.add('hidden');
         $('portal').classList.add('hidden');
       }
     }

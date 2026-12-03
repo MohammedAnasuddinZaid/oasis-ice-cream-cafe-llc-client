@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import csv
+import io
 import logging
 import time
 
@@ -19,6 +21,7 @@ from backend.app.admin.authoring import (
 from backend.app.admin.media import save_image
 from backend.app.admin.service import audit, bump_knowledge_version
 from backend.app.ai.cag import shop_knowledge_cache
+from backend.app.bookings import ops as ops_bookings
 from backend.app.bookings import service as bookings
 from backend.app.catalog.service import get_business, get_business_settings, validate_image_url
 from backend.app.config import Settings, get_settings
@@ -26,8 +29,9 @@ from backend.app.db.models.booking import Booking, Driver
 from backend.app.db.models.catalog import Product, ProductVariant
 from backend.app.db.models.commerce import Order, OrderItem
 from backend.app.db.models.conversation import Conversation, Message
-from backend.app.db.models.customer import FAQ, BuzzwordAlias, Customer, KnowledgeArticle
+from backend.app.db.models.customer import FAQ, BuzzwordAlias, ConsentRecord, Customer, KnowledgeArticle
 from backend.app.db.models.knowledge import KnowledgeGap
+from backend.app.db.models.ops import ServiceReport
 from backend.app.db.models.platform import AdminUser, AuditLog
 from backend.app.db.session import get_db
 from backend.app.errors import AppError, InvalidInput, NotFound
@@ -560,6 +564,92 @@ def list_customers(
                 "created_at": c.created_at.isoformat(),
             }
             for c in customers
+        ],
+    }
+
+
+@router.get("/customers/{customer_id}")
+def customer_detail(
+    customer_id: str,
+    db: Session = Depends(get_db),
+    _admin: AdminUser = Depends(require_admin),
+) -> dict:
+    """Customer 360: profile, lifetime counts, bookings and conversations."""
+    customer = db.get(Customer, customer_id)
+    if customer is None:
+        raise NotFound("Customer not found")
+
+    booking_rows = list(
+        db.scalars(
+            select(Booking)
+            .where(Booking.customer_id == customer.id)
+            .order_by(Booking.created_at.desc())
+        ).all()
+    )
+    conversation_rows = list(
+        db.scalars(
+            select(Conversation)
+            .where(Conversation.customer_id == customer.id)
+            .order_by(Conversation.updated_at.desc())
+        ).all()
+    )
+    consent_rows = list(
+        db.scalars(
+            select(ConsentRecord)
+            .where(ConsentRecord.customer_id == customer.id)
+            .order_by(ConsentRecord.created_at.desc())
+        ).all()
+    )
+
+    statuses = [booking.status for booking in booking_rows]
+    return {
+        "customer": {
+            "id": customer.id,
+            "whatsapp_id": customer.whatsapp_id,
+            "display_name": (
+                "***" if customer.display_name == "Deleted customer" else customer.display_name
+            ),
+            "verified_name": customer.verified_name,
+            "phone_number": customer.phone_number,
+            "email": customer.email,
+            "registration_status": customer.registration_status,
+            "created_at": customer.created_at.isoformat(),
+        },
+        "stats": {
+            "bookings": len(booking_rows),
+            "completed": statuses.count("COMPLETED"),
+            "cancelled": statuses.count("CANCELLED"),
+            "upcoming": sum(
+                1
+                for booking in booking_rows
+                if booking.status in ("CONFIRMED", "OFFERED", "AWAITING_CUSTOMER")
+            ),
+            "first_booking_at": (
+                booking_rows[-1].created_at.isoformat() if booking_rows else None
+            ),
+            "last_booking_at": (
+                booking_rows[0].created_at.isoformat() if booking_rows else None
+            ),
+        },
+        "bookings": [bookings.booking_out(db, booking) for booking in booking_rows],
+        "conversations": [
+            {
+                "id": conversation.id,
+                "status": conversation.status,
+                "handoff_status": conversation.handoff_status,
+                "updated_at": conversation.updated_at.isoformat(),
+            }
+            for conversation in conversation_rows
+        ],
+        "consent": [
+            {
+                "kind": record.kind,
+                "text": record.text,
+                "granted": record.granted,
+                "source": record.source,
+                "created_at": record.created_at.isoformat(),
+            }
+            for record in consent_rows
         ],
     }
 
@@ -1359,9 +1449,13 @@ def dispatch_overview(
             .order_by(Driver.created_at.asc())
         ).all()
     )
+    counts = bookings.dashboard_counts(db)
+    tower = ops_bookings.dispatch_tower(db)
+    counts.update(tower["counts"])
     return {
-        "counts": bookings.dashboard_counts(db),
+        "counts": counts,
         "drivers": [bookings.driver_out(d) for d in drivers],
+        "as_of": tower["as_of"],
     }
 
 
@@ -1629,6 +1723,311 @@ def update_driver_endpoint(
     )
     db.commit()
     return bookings.driver_out(driver)
+
+
+@router.post("/drivers/{driver_id}/availability", dependencies=[Depends(require_csrf)])
+def set_driver_availability(
+    driver_id: str,
+    payload: dict = Body(default_factory=dict),
+    db: Session = Depends(get_db),
+    admin: AdminUser = Depends(require_admin),
+) -> dict:
+    driver = db.get(Driver, driver_id)
+    if driver is None:
+        raise NotFound("Driver not found")
+    try:
+        result = ops_bookings.set_availability(
+            db,
+            driver,
+            str(payload.get("status") or ""),
+            note=str(payload.get("note") or ""),
+            actor_type="admin",
+            actor_id=admin.id,
+        )
+    except AppError as exc:
+        raise HTTPException(status_code=exc.http_status, detail=exc.message) from exc
+    audit(db, admin, "driver_availability_changed", target_type="driver", target_id=driver.id)
+    db.commit()
+    return result
+
+
+# ------------------------------------------------------------------- analytics
+
+
+@router.get("/analytics/drivers")
+def analytics_drivers(
+    date_from: str = "",
+    date_to: str = "",
+    db: Session = Depends(get_db),
+    _admin: AdminUser = Depends(require_admin),
+) -> dict:
+    return {
+        "range": {"from": date_from or None, "to": date_to or None},
+        "items": ops_bookings.all_driver_stats(
+            db,
+            date_from=date_from or None,
+            date_to=date_to or None,
+        ),
+    }
+
+
+@router.get("/analytics/zones")
+def analytics_zones(
+    date_from: str = "",
+    date_to: str = "",
+    db: Session = Depends(get_db),
+    _admin: AdminUser = Depends(require_admin),
+) -> dict:
+    return {
+        "range": {"from": date_from or None, "to": date_to or None},
+        "items": ops_bookings.zone_analytics(
+            db,
+            date_from=date_from or None,
+            date_to=date_to or None,
+        ),
+    }
+
+
+@router.get("/analytics/consumption")
+def analytics_consumption(
+    date_from: str = "",
+    date_to: str = "",
+    db: Session = Depends(get_db),
+    _admin: AdminUser = Depends(require_admin),
+) -> dict:
+    return {
+        "range": {"from": date_from or None, "to": date_to or None},
+        **ops_bookings.consumption_analytics(
+            db,
+            date_from=date_from or None,
+            date_to=date_to or None,
+        ),
+    }
+
+
+@router.get("/reports")
+def list_service_reports(
+    status: str = "",
+    missing: bool = False,
+    skip: int = 0,
+    limit: int = 50,
+    db: Session = Depends(get_db),
+    _admin: AdminUser = Depends(require_admin),
+) -> dict:
+    skip, limit = _paginate(skip, limit)
+    if missing:
+        missing_rows = db.scalars(
+            select(Booking)
+            .where(
+                Booking.status == "COMPLETED",
+                ~select(ServiceReport.id)
+                .where(ServiceReport.booking_id == Booking.id)
+                .exists(),
+            )
+            .order_by(Booking.completed_at.desc())
+            .offset(skip)
+            .limit(limit)
+        ).all()
+        return {
+            "missing": True,
+            "items": [bookings.booking_out(db, booking) for booking in missing_rows],
+        }
+
+    stmt = select(ServiceReport).order_by(ServiceReport.created_at.desc())
+    if status:
+        stmt = stmt.where(ServiceReport.status == status.upper())
+    report_rows = db.scalars(stmt.offset(skip).limit(limit)).all()
+    return {
+        "missing": False,
+        "items": [ops_bookings.report_out(db, row) for row in report_rows],
+    }
+
+
+@router.post("/reports/{report_id}/review", dependencies=[Depends(require_csrf)])
+def review_service_report(
+    report_id: str,
+    payload: dict = Body(default_factory=dict),
+    db: Session = Depends(get_db),
+    admin: AdminUser = Depends(require_admin),
+) -> dict:
+    report = db.get(ServiceReport, report_id)
+    if report is None:
+        raise NotFound("Report not found")
+    updated = ops_bookings.review_service_report(
+        db, report, admin_id=admin.id, note=str(payload.get("note") or "")
+    )
+    audit(db, admin, "service_report_reviewed", target_type="service_report", target_id=report.id)
+    db.commit()
+    return ops_bookings.report_out(db, updated)
+
+
+@router.get("/dispatch/assignments")
+def dispatch_assignments(
+    status: str = "",
+    zone: str = "",
+    driver_id: str = "",
+    date_from: str = "",
+    date_to: str = "",
+    skip: int = 0,
+    limit: int = 50,
+    db: Session = Depends(get_db),
+    _admin: AdminUser = Depends(require_admin),
+) -> dict:
+    """Dispatch control tower table with an explicit next required action."""
+    skip, limit = _paginate(skip, limit)
+    stmt = select(Booking).order_by(Booking.event_date.asc(), Booking.created_at.asc())
+    if status:
+        stmt = stmt.where(Booking.status == status.upper())
+    if zone:
+        stmt = stmt.where(Booking.area == zone)
+    if driver_id:
+        stmt = stmt.where(Booking.driver_id == driver_id)
+    if date_from:
+        stmt = stmt.where(Booking.event_date >= date_from)
+    if date_to:
+        stmt = stmt.where(Booking.event_date <= date_to)
+    rows = db.scalars(stmt.offset(skip).limit(limit)).all()
+
+    today = bookings.utcnow().date().isoformat()
+    items = []
+    for booking in rows:
+        report = ops_bookings.report_for_booking(db, booking.id)
+        items.append(
+            {
+                **bookings.booking_out(db, booking),
+                "report_status": report.status if report else None,
+                "next_action": _next_action(booking, report, today),
+            }
+        )
+    return {"items": items}
+
+
+def _next_action(booking: Booking, report: ServiceReport | None, today: str) -> str:
+    if booking.status == "CANCELLED":
+        return "Closed"
+    if booking.status in {"PENDING_DISPATCH", "RESCHEDULE_REQUESTED"}:
+        return "Assign an eligible driver"
+    if booking.status == "OFFERED":
+        return "Waiting for driver response"
+    if booking.status == "AWAITING_CUSTOMER":
+        return "Waiting for customer confirmation"
+    if booking.status == "CONFIRMED":
+        if booking.event_date and booking.event_date < today:
+            return "Service date passed — confirm completion"
+        return "Service scheduled"
+    if booking.status == "COMPLETED":
+        if report is None:
+            return "Completion report missing"
+        if report.status == "SUBMITTED":
+            return "Review completion report"
+        return "Closed"
+    return "Review"
+
+
+def _csv_safe(value: object) -> str:
+    text = "" if value is None else str(value)
+    if text[:1] in {"=", "+", "-", "@"}:
+        return "'" + text
+    return text
+
+
+def _csv_response(header: list[str], rows: list[list[object]], filename: str) -> Response:
+    buffer = io.StringIO()
+    writer = csv.writer(buffer)
+    writer.writerow(header)
+    for row in rows:
+        writer.writerow([_csv_safe(cell) for cell in row])
+    return Response(
+        content=buffer.getvalue(),
+        media_type="text/csv",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@router.get("/exports/drivers.csv")
+def export_drivers(
+    db: Session = Depends(get_db),
+    _admin: AdminUser = Depends(require_admin),
+) -> Response:
+    rows = [
+        [
+            item["name"],
+            item["driver_id"],
+            item["offers"],
+            item["accepted"],
+            item["rejected"],
+            item["expired"],
+            item["completed_services"],
+            item["reports_submitted"],
+            item["reports_missing"],
+        ]
+        for item in ops_bookings.all_driver_stats(db)
+    ]
+    return _csv_response(
+        [
+            "Driver",
+            "Driver ID",
+            "Offers",
+            "Accepted",
+            "Rejected",
+            "Expired",
+            "Completed services",
+            "Reports submitted",
+            "Reports missing",
+        ],
+        rows,
+        "oasis-driver-performance.csv",
+    )
+
+
+@router.get("/exports/reports.csv")
+def export_reports(
+    db: Session = Depends(get_db),
+    _admin: AdminUser = Depends(require_admin),
+) -> Response:
+    rows = []
+    for report in db.scalars(
+        select(ServiceReport).order_by(ServiceReport.created_at.desc())
+    ).all():
+        out = ops_bookings.report_out(db, report)
+        rows.append(
+            [
+                out["booking_reference"],
+                out["driver_name"],
+                out["status"],
+                out["submitted_at"],
+                "; ".join(
+                    f"{line['quantity']} {line['unit']}" for line in out["lines"]
+                ),
+                out["notes"],
+                out["version"],
+            ]
+        )
+    return _csv_response(
+        ["Booking", "Driver", "Status", "Submitted", "Quantities", "Notes", "Version"],
+        rows,
+        "oasis-service-reports.csv",
+    )
+
+
+@router.get("/exports/consumption.csv")
+def export_consumption(
+    date_from: str = "",
+    date_to: str = "",
+    db: Session = Depends(get_db),
+    _admin: AdminUser = Depends(require_admin),
+) -> Response:
+    data = ops_bookings.consumption_analytics(
+        db, date_from=date_from or None, date_to=date_to or None
+    )
+    rows = [
+        [row["driver"], row["unit"], row["quantity"]] for row in data["by_driver"]
+    ]
+    return _csv_response(
+        ["Driver", "Unit", "Quantity"],
+        rows,
+        "oasis-consumption.csv",
+    )
 
 
 __all__ = ["router"]

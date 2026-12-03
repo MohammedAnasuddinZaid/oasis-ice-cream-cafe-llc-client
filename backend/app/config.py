@@ -20,6 +20,7 @@ class Settings(BaseSettings):
     app_name: str = "Oasis Ice Cream Cafe"
     app_version: str = "0.3.0"
     app_base_url: str = "http://localhost:8000"
+    business_timezone: str = "Asia/Dubai"
     log_level: str = "INFO"
     secret_key: SecretStr = SecretStr("dev-only-secret-change-me")
     database_url: str = "sqlite:///./data/app.db"
@@ -57,6 +58,18 @@ class Settings(BaseSettings):
     ai_max_tool_calls: int = Field(default=5, ge=1, le=20)
     ai_daily_budget_limit: float | None = None
     ai_enabled: bool = True
+
+    # Voice-assisted service reporting. Mock works offline; the real provider is
+    # used only when explicitly configured with a key.
+    transcription_provider: Literal["disabled", "mock", "openai_compatible"] = "mock"
+    transcription_model: str = "gpt-4o-transcribe"
+    transcription_base_url: str = "https://api.openai.com/v1"
+    transcription_api_key: SecretStr | None = None
+    transcription_timeout_seconds: float = 30.0
+    transcription_max_bytes: int = Field(
+        default=8_000_000, ge=100_000, le=25_000_000
+    )
+    transcription_language: str = "en"
 
     # Admin
     admin_bootstrap_email: str | None = None
@@ -109,6 +122,12 @@ class Settings(BaseSettings):
                     "An AI key is required when AI_PROVIDER=openai_compatible "
                     "(AI_API_KEY, OPENROUTER_API_KEY, OPENAI_API_KEY or GEMINI_API_KEY)"
                 )
+        if self.transcription_provider == "openai_compatible":
+            if not self.transcription_api_key or not self.transcription_api_key.get_secret_value():
+                raise ValueError(
+                    "TRANSCRIPTION_API_KEY is required when "
+                    "TRANSCRIPTION_PROVIDER=openai_compatible"
+                )
         return self
 
     @property
@@ -124,6 +143,11 @@ class Settings(BaseSettings):
         key = (
             self.ai_api_key or self.openrouter_api_key or self.openai_api_key or self.gemini_api_key
         )
+        return key.get_secret_value() if key else None
+
+    @property
+    def transcription_api_key_value(self) -> str | None:
+        key = self.transcription_api_key or self.openai_api_key
         return key.get_secret_value() if key else None
 
     @property

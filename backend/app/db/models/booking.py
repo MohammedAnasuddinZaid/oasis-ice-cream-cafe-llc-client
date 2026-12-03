@@ -38,6 +38,15 @@ class Driver(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False, index=True)
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     notes: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    # Declared availability is deliberately separate from ``active`` (account
+    # enabled) and from physical location. Nulls mean "unknown", never "live".
+    availability_status: Mapped[str] = mapped_column(
+        String(24), default="AVAILABLE", nullable=False, index=True
+    )
+    availability_updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_location_lat: Mapped[float | None] = mapped_column(Float)
+    last_location_lng: Mapped[float | None] = mapped_column(Float)
+    last_location_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class DriverSession(UUIDPrimaryKeyMixin, TimestampMixin, Base):

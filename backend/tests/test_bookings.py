@@ -358,10 +358,12 @@ def test_admin_driver_detail_returns_360_snapshot(client: TestClient, db: Sessio
     body = detail.json()
     assert body["driver"]["id"] == driver.id
     assert body["driver"]["name"] == driver.name
-    assert body["performance"]["offers_sent"] >= 1
+    assert body["performance"]["offers"] >= 1
     assert body["history"]
     assert body["history"][0]["offer"]["status"] == "PENDING"
     assert body["history"][0]["booking_status"] == booking.status
+    assert body["availability"]["status"]
+    assert "timeline" in body
 
 
 def test_admin_driver_detail_unknown_driver_is_404(client: TestClient, db: Session) -> None:

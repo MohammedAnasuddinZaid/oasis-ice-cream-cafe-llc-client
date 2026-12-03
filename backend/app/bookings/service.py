@@ -1329,6 +1329,12 @@ def driver_out(driver: Driver) -> dict[str, Any]:
         "service_areas": list(driver.service_areas or []),
         "active": driver.active,
         "notes": driver.notes,
+        "availability_status": driver.availability_status,
+        "availability_updated_at": (
+            driver.availability_updated_at.isoformat()
+            if driver.availability_updated_at
+            else None
+        ),
         "last_login_at": driver.last_login_at.isoformat() if driver.last_login_at else None,
     }
 
@@ -1347,18 +1353,6 @@ def driver_detail(db: Session, driver_id: str) -> dict[str, Any]:
             .order_by(DispatchOffer.created_at.asc())
         ).all()
     )
-    decided = [o for o in offers if o.status in {"ACCEPTED", "REJECTED"}]
-    accepted = [o for o in decided if o.status == "ACCEPTED"]
-    rejected = [o for o in decided if o.status == "REJECTED"]
-    responded = [o for o in offers if o.status in {"ACCEPTED", "REJECTED"}]
-
-    completed_bookings = list(
-        db.scalars(
-            select(Booking)
-            .where(Booking.driver_id == driver_id, Booking.status == COMPLETED)
-            .order_by(Booking.created_at.asc())
-        ).all()
-    )
 
     history: list[dict[str, Any]] = []
     for offer in offers:
@@ -1368,21 +1362,72 @@ def driver_detail(db: Session, driver_id: str) -> dict[str, Any]:
                 "offer": offer_out(offer),
                 "booking_reference": booking.reference if booking else None,
                 "booking_status": booking.status if booking else None,
+                "event_date": booking.event_date if booking else None,
+                "time_slot": booking.time_slot if booking else None,
+                "area": booking.area if booking else None,
+                "headcount": booking.headcount if booking else None,
+                "address_text": booking.address_text if booking else None,
+                "rejection_reason": (
+                    offer.response_note if offer.status == "REJECTED" else ""
+                ),
             }
         )
 
+    from backend.app.bookings import ops as ops_service
+
+    upcoming = db.scalar(
+        select(Booking)
+        .where(Booking.driver_id == driver_id, Booking.status == CONFIRMED)
+        .order_by(Booking.event_date.asc())
+        .limit(1)
+    )
+    reports = list(
+        db.scalars(
+            select(ops_service.ServiceReport)
+            .where(ops_service.ServiceReport.driver_id == driver_id)
+            .order_by(ops_service.ServiceReport.created_at.desc())
+        ).all()
+    )
+    timeline: list[dict[str, Any]] = []
+    for offer in offers:
+        booking = db.get(Booking, offer.booking_id)
+        timeline.append(
+            {
+                "at": offer.created_at.isoformat(),
+                "type": "offer_sent",
+                "actor": "system",
+                "detail": booking.reference if booking else offer.booking_id,
+            }
+        )
+        if offer.responded_at is not None:
+            timeline.append(
+                {
+                    "at": offer.responded_at.isoformat(),
+                    "type": "offer_" + offer.status.lower(),
+                    "actor": "driver",
+                    "detail": offer.response_note or offer.status,
+                }
+            )
+    for event in ops_service.availability_history(db, driver_id):
+        timeline.append(
+            {
+                "at": event["created_at"],
+                "type": "availability_" + event["status"].lower(),
+                "actor": event["actor_type"],
+                "detail": event["note"],
+            }
+        )
+    timeline.sort(key=lambda row: row["at"])
+
     return {
         "driver": driver_out(driver),
-        "performance": {
-            "offers_sent": len(offers),
-            "accepted": len(accepted),
-            "rejected": len(rejected),
-            "responded": len(responded),
-            "response_rate": (len(responded) / len(offers)) if offers else None,
-            "acceptance_rate": (len(accepted) / len(decided)) if decided else None,
-            "completed_services": len(completed_bookings),
-        },
+        "availability": ops_service.availability_out(driver),
+        "availability_history": ops_service.availability_history(db, driver_id),
+        "upcoming": booking_out(db, upcoming) if upcoming else None,
+        "performance": ops_service.driver_stats(db, driver_id),
+        "reports": [ops_service.report_out(db, report) for report in reports],
         "history": history,
+        "timeline": timeline,
     }
 
 

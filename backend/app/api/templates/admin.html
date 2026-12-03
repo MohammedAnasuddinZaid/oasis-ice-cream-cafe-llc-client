@@ -100,6 +100,8 @@
       <nav class="tabs">
         <button data-tab="dispatch" class="active">Dispatch</button>
         <button data-tab="drivers">Drivers</button>
+        <button data-tab="operations">Operations</button>
+        <button data-tab="customers">Customers</button>
       </nav>
 
       <section id="tab-dispatch">
@@ -140,6 +142,74 @@
             </div>
             <button class="primary" id="add-driver" style="margin-top:.6rem">Create driver</button>
             <p class="muted">A driver with no service areas covers every zone.</p>
+          </div>
+        </div>
+      </section>
+
+      <section id="tab-operations" class="hidden">
+        <div class="card">
+          <h2>Control tower</h2>
+          <div class="toolbar">
+            <select id="tower-filter">
+              <option value="">All open jobs</option>
+              <option value="PENDING_DISPATCH">Pending dispatch</option>
+              <option value="OFFERED">Offered</option>
+              <option value="AWAITING_CUSTOMER">Awaiting customer</option>
+              <option value="CONFIRMED">Confirmed</option>
+              <option value="COMPLETED">Completed</option>
+            </select>
+            <button class="ghost" id="tower-refresh">Refresh</button>
+            <span class="muted" id="tower-note"></span>
+          </div>
+          <div id="tower-list"></div>
+        </div>
+
+        <div class="layout">
+          <div class="card">
+            <h2>Completion reports</h2>
+            <div class="toolbar">
+              <select id="report-filter">
+                <option value="SUBMITTED">Awaiting review</option>
+                <option value="REVIEWED">Reviewed</option>
+                <option value="">All reports</option>
+                <option value="MISSING">Missing reports</option>
+              </select>
+              <button class="ghost" id="reports-refresh">Refresh</button>
+            </div>
+            <div id="report-list"></div>
+          </div>
+          <div class="card">
+            <h2>Driver performance</h2>
+            <p class="muted">Rates use explicit denominators. Small samples are flagged, not hidden.</p>
+            <div id="driver-analytics"></div>
+          </div>
+        </div>
+
+        <div class="layout">
+          <div class="card">
+            <h2>Zone demand</h2>
+            <div id="zone-analytics"></div>
+          </div>
+          <div class="card">
+            <h2>Consumption</h2>
+            <p class="muted">Units are never added across different measures.</p>
+            <div id="consumption"></div>
+          </div>
+        </div>
+      </section>
+    <section id="tab-customers" class="hidden">
+        <div class="layout">
+          <div class="card">
+            <h2>Customers</h2>
+            <div class="toolbar">
+              <input id="customer-search" placeholder="Search phone, name or email">
+              <button class="ghost" id="customer-refresh">Search</button>
+              <span class="muted" id="customer-note"></span>
+            </div>
+            <div id="customer-list"></div>
+          </div>
+          <div class="card detail" id="customer-detail">
+            <div class="empty">Select a customer to see their bookings and conversations.</div>
           </div>
         </div>
       </section>
@@ -185,6 +255,8 @@
       document.querySelectorAll('nav.tabs button').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
       $('tab-dispatch').classList.toggle('hidden', name !== 'dispatch');
       $('tab-drivers').classList.toggle('hidden', name !== 'drivers');
+      $('tab-operations').classList.toggle('hidden', name !== 'operations');
+      $('tab-customers').classList.toggle('hidden', name !== 'customers');
     }
 
     async function loadStats() {
@@ -334,23 +406,190 @@
     async function loadDrivers() {
       const data = await api('/dispatch');
       drivers = data.drivers || [];
+      let stats = {};
+      try {
+        const analytics = await api('/analytics/drivers');
+        (analytics.items || []).forEach(row => { stats[row.driver_id] = row; });
+      } catch (e) { /* analytics must not block driver management */ }
       const el = $('driver-list');
       if (!drivers.length) { el.innerHTML = '<div class="empty">No drivers yet. Add one on the right.</div>'; return; }
-      el.innerHTML = drivers.map(d => `
+      const AVAIL = ['AVAILABLE','BUSY','UNAVAILABLE','OFF_SHIFT','SUSPENDED'];
+      el.innerHTML = drivers.map(d => {
+        const s = stats[d.id] || {};
+        const avail = d.availability_status || 'AVAILABLE';
+        return `
         <div class="driver-card">
           <div>
-            <div><b>${esc(d.name)}</b> ${d.active ? '<span class="chip CONFIRMED">active</span>' : '<span class="chip CANCELLED">inactive</span>'}</div>
+            <div><b>${esc(d.name)}</b> ${d.active ? '<span class="chip CONFIRMED">active</span>' : '<span class="chip CANCELLED">inactive</span>'}
+              <span class="chip">${esc(avail)}</span></div>
             <div class="meta">${esc(d.phone)} · ${esc(d.vehicle_label || 'No vehicle label')}</div>
             <div class="meta">Areas: ${esc((d.service_areas||[]).join(', ') || 'all UAE')}</div>
+            <div class="meta">Offers ${s.offers || 0} · Accepted ${s.accepted || 0} · Rejected ${s.rejected || 0} · Expired ${s.expired || 0}${s.small_sample ? ' · small sample' : ''}</div>
+            <div class="meta">Completed ${s.completed_services || 0} · Reports ${s.reports_submitted || 0} · Missing ${s.reports_missing || 0}</div>
           </div>
-          <button class="ghost" data-toggle="${esc(d.id)}" data-active="${d.active}">${d.active ? 'Deactivate' : 'Activate'}</button>
-        </div>`).join('');
+          <div>
+            <select data-avail="${esc(d.id)}">${AVAIL.map(v => `<option value="${v}" ${v===avail?'selected':''}>${v}</option>`).join('')}</select>
+            <button class="ghost" data-toggle="${esc(d.id)}" data-active="${d.active}">${d.active ? 'Deactivate' : 'Activate'}</button>
+          </div>
+        </div>`;
+      }).join('');
       el.querySelectorAll('[data-toggle]').forEach(btn => btn.onclick = async () => {
         try {
           await api('/drivers/' + btn.dataset.toggle, { method:'PATCH', body: JSON.stringify({ active: btn.dataset.active !== 'true' }) });
           toast('Driver updated'); loadDrivers(); loadStats();
         } catch (e) { toast(e.message); }
       });
+      el.querySelectorAll('[data-avail]').forEach(sel => sel.onchange = async () => {
+        try {
+          await api('/drivers/' + sel.dataset.avail + '/availability', { method:'POST', body: JSON.stringify({ status: sel.value }) });
+          toast('Availability updated for ' + sel.value); loadStats();
+        } catch (e) { toast(e.message); loadDrivers(); }
+      });
+    }
+
+    async function loadTower() {
+      const status = $('tower-filter').value;
+      const data = await api('/dispatch/assignments?limit=100' + (status ? '&status=' + encodeURIComponent(status) : ''));
+      const items = data.items || [];
+      $('tower-note').textContent = items.length + ' shown';
+      const el = $('tower-list');
+      if (!items.length) { el.innerHTML = '<div class="empty">No jobs match this filter.</div>'; return; }
+      el.innerHTML = `<table style="width:100%;border-collapse:collapse;font-size:.85rem">
+        <thead><tr style="text-align:left;color:#5b6f68">
+          <th>Ref</th><th>When</th><th>Zone</th><th>Driver</th><th>Status</th><th>Report</th><th>Next action</th>
+        </tr></thead><tbody>${items.map(b => `
+          <tr style="border-top:1px solid #e6eeeb">
+            <td>${esc(b.reference)}</td>
+            <td>${esc(b.date_label)}<br><span class="muted">${esc(b.slot_label)}</span></td>
+            <td>${esc(b.area || '—')}</td>
+            <td>${esc(b.driver_name || b.offered_driver_name || '—')}</td>
+            <td>${chip(b.status)}</td>
+            <td>${esc(b.report_status || '—')}</td>
+            <td>${esc(b.next_action)}</td>
+          </tr>`).join('')}</tbody></table>`;
+    }
+
+    async function loadReports() {
+      const filter = $('report-filter').value;
+      const el = $('report-list');
+      try {
+        if (filter === 'MISSING') {
+          const data = await api('/reports?missing=true&limit=50');
+          const items = data.items || [];
+          el.innerHTML = items.length
+            ? items.map(b => `<div class="driver-card"><div><b>${esc(b.reference)}</b> · ${esc(b.customer_name || 'Customer')}</div>
+                <div class="meta">${esc(b.date_label)} · ${esc(b.slot_label)} · ${esc(b.driver_name || 'No driver')}</div>
+                <div class="meta" style="color:#b42318">Report missing</div></div>`).join('')
+            : '<div class="empty">No missing reports.</div>';
+          return;
+        }
+        const data = await api('/reports?limit=50' + (filter ? '&status=' + encodeURIComponent(filter) : ''));
+        const items = data.items || [];
+        if (!items.length) { el.innerHTML = '<div class="empty">No reports yet.</div>'; return; }
+        el.innerHTML = items.map(r => `
+          <div class="driver-card">
+            <div>
+              <div><b>${esc(r.booking_reference || r.booking_id)}</b> · ${esc(r.driver_name || 'Driver')} ${chip(r.status)}</div>
+              <div class="meta">${(r.lines || []).map(l => esc(l.quantity + ' ' + l.unit + (l.label ? ' (' + l.label + ')' : ''))).join(' · ') || 'No quantities'}</div>
+              <div class="meta">${esc(r.notes || '')}${r.exception_note ? ' · Exception: ' + esc(r.exception_note) : ''}</div>
+              <div class="meta">v${esc(r.version)} · ${esc((r.submitted_at || '').replace('T',' ').slice(0,16))}${r.voice_provider ? ' · voice: ' + esc(r.voice_provider) : ''}</div>
+            </div>
+            ${r.status === 'SUBMITTED' ? `<button class="primary" data-review="${esc(r.id)}">Review</button>` : ''}
+          </div>`).join('');
+        el.querySelectorAll('[data-review]').forEach(btn => btn.onclick = async () => {
+          try {
+            await api('/reports/' + btn.dataset.review + '/review', { method:'POST', body: JSON.stringify({}) });
+            toast('Report reviewed'); loadReports();
+          } catch (e) { toast(e.message); }
+        });
+      } catch (e) { el.innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
+    }
+
+    async function loadAnalytics() {
+      try {
+        const [driverData, zoneData, consumption] = await Promise.all([
+          api('/analytics/drivers'), api('/analytics/zones'), api('/analytics/consumption')
+        ]);
+        const pct = (v) => v == null ? '—' : Math.round(v * 100) + '%';
+        $('driver-analytics').innerHTML = (driverData.items || []).map(d => `
+          <div class="meta"><b>${esc(d.name)}</b>: ${d.accepted} accepted / ${d.decided} decided (${pct(d.acceptance_rate)}),
+          response ${pct(d.response_rate)}, ${d.completed_services} completed, report rate ${pct(d.report_rate)}
+          ${d.small_sample ? '<span class="chip">small sample</span>' : ''}</div>`).join('') || '<div class="empty">No driver data yet.</div>';
+
+        $('zone-analytics').innerHTML = (zoneData.items || []).map(z => `
+          <div class="meta"><b>${esc(z.zone)}</b>: ${z.requests} requests · ${z.completed} completed · ${z.unassigned} unassigned ·
+          ${z.drivers_available}/${z.drivers_covering} drivers available</div>`).join('') || '<div class="empty">No zone data yet.</div>';
+
+        $('consumption').innerHTML = (consumption.by_unit || []).map(u => `
+          <div class="meta"><b>${esc(u.unit)}</b>: ${u.quantity} across ${u.lines} report lines</div>`).join('') || '<div class="empty">No consumption data yet.</div>';
+      } catch (e) {
+        $('driver-analytics').innerHTML = `<div class="empty">${esc(e.message)}</div>`;
+      }
+    }
+
+    async function loadOperations() {
+      await Promise.all([loadTower(), loadReports(), loadAnalytics()]);
+    }
+
+    async function loadCustomers() {
+      const q = $('customer-search').value.trim();
+      const el = $('customer-list');
+      try {
+        const data = await api('/customers?limit=50' + (q ? '&search=' + encodeURIComponent(q) : ''));
+        const items = data.items || [];
+        $('customer-note').textContent = (data.total || items.length) + ' customers';
+        if (!items.length) { el.innerHTML = '<div class="empty">No customers match that search.</div>'; return; }
+        el.innerHTML = items.map(c => `
+          <div class="booking" data-customer="${esc(c.id)}">
+            <div class="row1">
+              <span class="ref">${esc(c.display_name || c.verified_name || 'Customer')}</span>
+              ${c.registration_status ? `<span class="chip">${esc(c.registration_status)}</span>` : ''}
+            </div>
+            <div class="sub">${esc(c.phone_number || c.whatsapp_id || '')}</div>
+            <div class="sub">${esc(c.email || '')}</div>
+          </div>`).join('');
+        el.querySelectorAll('[data-customer]').forEach(row => row.onclick = () => openCustomer(row.dataset.customer));
+      } catch (e) { el.innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
+    }
+
+    async function openCustomer(id) {
+      const el = $('customer-detail');
+      el.innerHTML = '<div class="empty">Loading…</div>';
+      try {
+        const data = await api('/customers/' + id);
+        const c = data.customer || {};
+        const s = data.stats || {};
+        el.classList.remove('empty');
+        el.innerHTML = `
+          <h2>${esc(c.display_name || c.verified_name || c.phone_number || 'Customer')}</h2>
+          <div class="meta">${esc(c.phone_number || c.whatsapp_id || '')} · ${esc(c.email || 'No email')}</div>
+          <div class="meta">${esc(c.registration_status || '')} · joined ${esc((c.created_at || '').slice(0, 10))}</div>
+          <div class="stats" style="margin:.8rem 0">
+            <div class="stat"><div class="n">${s.bookings || 0}</div><div class="l">Bookings</div></div>
+            <div class="stat"><div class="n">${s.upcoming || 0}</div><div class="l">Open</div></div>
+            <div class="stat"><div class="n">${s.completed || 0}</div><div class="l">Completed</div></div>
+            <div class="stat"><div class="n">${s.cancelled || 0}</div><div class="l">Cancelled</div></div>
+          </div>
+          <h3 style="margin-top:1rem">Bookings</h3>
+          ${(data.bookings || []).map(b => `
+            <div class="booking">
+              <div class="row1"><span class="ref">${esc(b.reference)}</span>${chip(b.status)}</div>
+              <div class="sub">${esc(b.date_label)} · ${esc(b.slot_label)} · ${esc(b.headcount)} guests</div>
+              <div class="sub">${esc(b.address_text || b.area || '')}</div>
+              <button class="ghost" data-open-booking="${esc(b.id)}">Open in dispatch</button>
+            </div>`).join('') || '<div class="empty">No bookings yet.</div>'}
+          <h3 style="margin-top:1rem">Conversations</h3>
+          ${(data.conversations || []).map(cv => `
+            <div class="meta">${esc(cv.status)} · handoff ${esc(cv.handoff_status)} · ${esc((cv.updated_at || '').replace('T',' ').slice(0,16))}</div>`).join('') || '<div class="empty">No conversations yet.</div>'}
+          <h3 style="margin-top:1rem">Consent</h3>
+          ${(data.consent || []).map(r => `
+            <div class="meta">${esc(r.kind)} · ${r.granted ? 'granted' : 'declined'} · ${esc(r.source)} · ${esc((r.created_at || '').slice(0,10))}</div>`).join('') || '<div class="empty">No consent records.</div>'}
+        `;
+        el.querySelectorAll('[data-open-booking]').forEach(btn => btn.onclick = () => {
+          setTab('dispatch');
+          openBooking(btn.dataset.openBooking);
+        });
+      } catch (e) { el.innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
     }
 
     async function reload() {
@@ -397,9 +636,17 @@
 
     $('refresh').addEventListener('click', reload);
     $('status-filter').addEventListener('change', loadBookings);
+    $('tower-refresh').addEventListener('click', loadTower);
+    $('tower-filter').addEventListener('change', loadTower);
+    $('reports-refresh').addEventListener('click', loadReports);
+    $('report-filter').addEventListener('change', loadReports);
+    $('customer-refresh').addEventListener('click', loadCustomers);
+    $('customer-search').addEventListener('keydown', (e) => { if (e.key === 'Enter') loadCustomers(); });
     document.querySelectorAll('nav.tabs button').forEach(btn => btn.addEventListener('click', () => {
       setTab(btn.dataset.tab);
       if (btn.dataset.tab === 'drivers') loadDrivers();
+      if (btn.dataset.tab === 'operations') loadOperations();
+      if (btn.dataset.tab === 'customers') loadCustomers();
     }));
 
     $('add-driver').addEventListener('click', async () => {

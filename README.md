@@ -19,10 +19,15 @@ Built on the official **Meta WhatsApp Cloud API**, with a deterministic **mock/l
   - Availability, prices and booking state are never invented. Unknown public questions may use an optional OpenAI-compatible provider; business facts never do.
 - **Three connected views, one database**
   - Customer chat at `/chat` (simulated WhatsApp, labelled honestly).
-  - Admin dispatch dashboard at `/admin`: live booking queue, driver assignment, availability offers, reschedule, complete/cancel, driver management, timeline and message log.
-  - Driver portal at `/driver`: mobile-friendly sign-in, new job offers with Accept / Can't make it, confirmed jobs and history.
+  - Admin dispatch dashboard at `/admin`: live booking queue, driver assignment, availability offers, reschedule, complete/cancel, driver management, timeline and message log, Customer 360 (profile, bookings, conversations, consent), plus the Phase 2 Operations tab.
+  - Driver portal at `/driver`: mobile-friendly sign-in, new job offers with Accept / Can't make it, confirmed jobs, history, a self-service availability toggle, and a completion report with optional voice input.
+- **Phase 2 operations**
+  - **Dispatch control tower** (`/admin` → Operations): a per-job table with an explicit next required action, plus counters for unassigned, awaiting driver/customer, upcoming, missing reports and driver availability.
+  - **Driver availability** — declared availability (`AVAILABLE`/`BUSY`/`UNAVAILABLE`/`OFF_SHIFT`/`SUSPENDED`) is stored separately from the account being active and from last-known location, with an append-only history. A driver cannot silently abandon a confirmed job.
+  - **Service-completion reports** — a driver records what was actually served (validated quantity + unit), which completes the booking; reports can be corrected with a reason and every previous version is preserved. Admins review reports. Voice input is transcribed (mock offline, or an OpenAI-compatible provider when configured) and only *proposes* fields — the driver confirms before anything is saved.
+  - **Analytics** — driver performance (offers/accepted/rejected/expired, response rate, average response time, completion and report rates with small-sample flags), zone demand and coverage, and consumption totals that never add across different units. CSV export for drivers/reports/consumption.
 - **Engineering**
-  - FastAPI, SQLAlchemy 2.x, Alembic, Pydantic settings, pytest, Ruff, mypy.
+  - FastAPI, SQLAlchemy 2.x, Alembic, Pydantic settings, pytest, Ruff, mypy, Hypothesis (dev-only property tests).
   - Argon2 admin and driver auth, DB-backed sessions, CSRF on mutations, login throttling, audit log.
   - SQLite for local dev/tests; PostgreSQL-ready via `DATABASE_URL`. Docker, docker-compose and a Hostinger VPS guide included.
 
@@ -124,6 +129,7 @@ See [.env.example](.env.example). Important rules:
 
 - `WHATSAPP_MODE=mock` is the default. Live mode requires `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_APP_SECRET`, `WHATSAPP_VERIFY_TOKEN`, and keeps signature verification enabled.
 - `AI_PROVIDER=mock` is the default. Live AI providers are optional and bounded; failures fall back to deterministic rules.
+- `TRANSCRIPTION_PROVIDER=mock` is the default (offline; the mock returns an operator-supplied hint only). Set `TRANSCRIPTION_PROVIDER=openai_compatible` with `TRANSCRIPTION_API_KEY` to use a real speech-to-text service; when unconfigured the endpoint answers honestly with 503 instead of inventing a transcript.
 - `AUTO_CREATE_SCHEMA=false` by default. Use `alembic upgrade head`; set `AUTO_CREATE_SCHEMA=true` only for quick local/dev bootstrap.
 - Production should set `APP_ENV=production`, a strong `SECRET_KEY`, explicit `CORS_ORIGINS`, PostgreSQL `DATABASE_URL`, and run behind HTTPS.
 
@@ -136,13 +142,13 @@ See [.env.example](.env.example). Important rules:
 
 ```text
 backend/app/
-  ai/             # AI provider abstraction and bounded fallback
+  ai/             # AI provider abstraction, bounded fallback, transcription
   api/            # health, webhook, mock, admin API, driver API, pages/templates
-  bookings/       # i18n, parsing, location, dispatch service, booking agent
+  bookings/       # i18n, parsing, location, dispatch/ops service, booking agent
   catalog/        # business settings
   conversations/  # conversation state and messages
   customers/      # customer identity/consent
-  db/             # SQLAlchemy base/session/models (incl. booking models)
+  db/             # SQLAlchemy base/session/models (booking, ops, platform)
   knowledge/      # FAQ/company lookup and gap capture
   observability/  # structured logging/redaction
   security/       # admin auth, driver auth, sessions, CSRF
@@ -169,6 +175,7 @@ docs/                # assumptions, architecture, setup, ops, Hostinger guide, h
 - [docs/11-security.md](docs/11-security.md)
 - [docs/12-hostinger-vps-docker.md](docs/12-hostinger-vps-docker.md) — Hostinger VPS + Docker deployment
 - [docs/13-qa-tooling.md](docs/13-qa-tooling.md) — Hypothesis / Promptfoo evaluation and decision
+- [docs/14-phase2-operations.md](docs/14-phase2-operations.md) — availability, completion reports, voice and analytics
 
 ## Verification status (honest)
 
@@ -176,9 +183,9 @@ docs/                # assumptions, architecture, setup, ops, Hostinger guide, h
 |---|---|---|
 | Ruff lint | Passed locally | `.\.venv\Scripts\python.exe -m ruff check backend` |
 | Mypy type check | Passed locally | `.\.venv\Scripts\python.exe -m mypy backend` |
-| Pytest suite | Passed locally | 57 tests: booking flow, 8-language parsing, UAE serviceability, dispatch, driver accept/reject, admin API, driver API, webhook verification/signature, health, transcript regressions, Hypothesis parser properties. |
-| Conversation simulations | 21/21 passed | `python -m backend.qa.simulation` — isolated DB per scenario, real state assertions, JSON + summary artifacts. |
-| Alembic migration | Applied locally | Clean SQLite DB upgraded to `d5e6f7a8b9c0` (head); `alembic check` reports no pending model changes. |
+| Pytest suite | Passed locally | 100 tests: booking flow, 8-language parsing and mid-chat language changes, UAE serviceability, dispatch, driver accept/reject, availability, service reports and corrections, voice parsing, analytics, Customer 360, admin/driver API isolation, webhook verification/signature, health, transcript regressions, Hypothesis parser properties. |
+| Conversation simulations | 24/24 passed | `python -m backend.qa.simulation` - isolated DB per scenario, real state assertions, JSON + summary artifacts. |
+| Alembic migration | Applied locally | SQLite DB upgraded to `e7a8b9c0d1e2` (head); `alembic check` reports no pending model changes. |
 | Local demo | Passed locally | `python -m backend.app.cli demo` runs the full booking journey |
 | Mock HTTP end-to-end | Verified locally | Chat → booking → admin queue → driver accept → customer confirmation → admin complete |
 | Live Meta WhatsApp end-to-end | **Not tested** | No client Meta credentials in this workspace; live path exists and must be validated with a real WABA/phone/token/app secret/webhook |

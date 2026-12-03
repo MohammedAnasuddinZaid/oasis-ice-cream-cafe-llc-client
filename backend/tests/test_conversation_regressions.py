@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from datetime import date, timedelta
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -198,6 +199,135 @@ def test_requested_clock_is_shown_and_kept_with_the_window(db: Session) -> None:
     agent.handle(conversation, "yes")
     booking = _latest_booking(db)
     assert "Requested time: 9:00 pm" in (booking.customer_note or "")
+
+
+def test_location_stage_never_accepts_an_affirmation_as_an_address(db: Session) -> None:
+    """A bare yes/no or window number is not an address.
+
+    Previously a rejected map pin followed by "yes" was stored verbatim as the
+    address ("we'll bring the van to: yes") and the conversation stuck.
+    """
+    agent, conversation = _agent(db, "regression-location-guard")
+    for message in ("hi", "English", "My name is Asha"):
+        agent.handle(conversation, message)
+
+    for message in ("yes", "no", "1"):
+        reply = agent.handle(conversation, message).text
+        flow = conversation.workflow_data["booking"]
+        assert flow.get("location") in (None, {}), message
+        assert "where" in reply.lower() or "location" in reply.lower() or "address" in reply.lower()
+
+    reply = agent.handle(conversation, "Villa 12, Al Falah, Abu Dhabi").text
+    flow = conversation.workflow_data["booking"]
+    assert "Villa 12" in flow["location"]["address_text"]
+    assert "yes" not in flow["location"]["address_text"].lower()
+
+
+def test_language_can_change_mid_chat_and_keeps_the_draft(db: Session) -> None:
+    agent, conversation = _agent(db, "regression-language-mid")
+    for message in (
+        "hi",
+        "1",
+        "My name is Asha",
+        "Al Falah, Abu Dhabi",
+        "yes",
+        "25 people",
+    ):
+        agent.handle(conversation, message)
+
+    reply = agent.handle(conversation, "change to 2").text
+    flow = conversation.workflow_data["booking"]
+    assert flow["language"] == "ar"
+    assert flow["stage"] == "date"
+    assert flow["name"] == "Asha"
+    assert flow["headcount"] == 25
+    assert flow["location"]["address_text"] == "Al Falah, Abu Dhabi"
+    assert any("\u0600" <= ch <= "\u06ff" for ch in reply), reply
+    assert "didn't quite catch your name" not in reply.lower()
+
+
+def test_language_change_at_name_stage_does_not_become_a_name(db: Session) -> None:
+    agent, conversation = _agent(db, "regression-language-name")
+    agent.handle(conversation, "hi")
+    agent.handle(conversation, "1")
+
+    reply = agent.handle(conversation, "change to 2").text
+    flow = conversation.workflow_data["booking"]
+    assert flow["language"] == "ar"
+    assert flow["stage"] == "name"
+    assert "name" not in flow or not flow.get("name")
+    assert any("\u0600" <= ch <= "\u06ff" for ch in reply), reply
+
+    agent.handle(conversation, "Asha")
+    flow = conversation.workflow_data["booking"]
+    assert flow["name"] == "Asha"
+    assert flow["stage"] == "location"
+
+
+def test_bare_number_at_headcount_is_not_a_language_change(db: Session) -> None:
+    agent, conversation = _agent(db, "regression-language-number")
+    for message in ("hi", "1", "My name is Asha", "Al Falah, Abu Dhabi", "yes"):
+        agent.handle(conversation, message)
+
+    agent.handle(conversation, "1")
+    flow = conversation.workflow_data["booking"]
+    assert flow["language"] == "en"
+    assert flow["headcount"] == 1
+    assert flow["stage"] == "date"
+
+
+@pytest.mark.parametrize(
+    ("message", "expected"),
+    [
+        ("switch to Arabic", "ar"),
+        ("reply in Urdu", "ur"),
+        ("language 4", "hi"),
+        ("speak Tamil", "ta"),
+        ("Tagalog", "tl"),
+        ("change to 8", "tl"),
+        ("please use Malayalam", "ml"),
+        ("I want to talk in Bengali", "bn"),
+    ],
+)
+def test_language_change_phrasings_mid_chat(db: Session, message: str, expected: str) -> None:
+    agent, conversation = _agent(db, f"regression-language-{expected}-{len(message)}")
+    agent.handle(conversation, "hi")
+    agent.handle(conversation, "1")
+
+    agent.handle(conversation, message)
+    flow = conversation.workflow_data["booking"]
+    assert flow["language"] == expected
+    assert flow["stage"] == "name"
+
+
+def test_language_change_at_review_keeps_the_plan_and_still_submits(db: Session) -> None:
+    agent, conversation = _agent(db, "regression-language-review")
+    for message in (
+        "hi",
+        "1",
+        "My name is Asha",
+        "Al Falah, Abu Dhabi",
+        "yes",
+        "25 people",
+        FUTURE_DATE,
+        "6 pm",
+    ):
+        agent.handle(conversation, message)
+
+    reply = agent.handle(conversation, "change to 3").text
+    flow = conversation.workflow_data["booking"]
+    assert flow["language"] == "ur"
+    assert flow["stage"] == "review"
+    assert flow["name"] == "Asha"
+    assert flow["headcount"] == 25
+    assert flow["date"] == FUTURE_DATE
+    assert flow["time"] == "18:00-20:00"
+    assert flow["location"]["address_text"] == "Al Falah, Abu Dhabi"
+    assert any("\u0600" <= ch <= "\u06ff" for ch in reply), reply
+
+    agent.handle(conversation, "yes")
+    booking = _latest_booking(db)
+    assert booking.status == "OFFERED"
 
 
 def test_rejection_reason_is_persisted_and_visible_to_admin(

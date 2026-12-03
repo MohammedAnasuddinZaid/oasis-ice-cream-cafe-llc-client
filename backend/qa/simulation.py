@@ -400,6 +400,89 @@ def happy_path_booking(sim: Sim) -> None:
 
 
 @scenario(
+    "language_change_mid_chat",
+    tags=("transcript", "fast", "core"),
+    description="'change to 2' switches to Arabic mid-draft and keeps the current step and fields.",
+)
+def language_change_mid_chat(sim: Sim) -> None:
+    sender = sim.sender("langmid")
+    _start(sim, sender)
+    for message in ("My name is Asha", "Al Falah, Abu Dhabi", "yes", "25 people"):
+        sim.send(sender, message)
+
+    reply = sim.send(sender, "change to 2")
+    flow = sim.workflow(sender)
+    sim.check("switched to Arabic", flow.get("language") == "ar", str(flow.get("language")))
+    sim.check("still at the date step", flow.get("stage") == "date", str(flow.get("stage")))
+    sim.check("name kept", flow.get("name") == "Asha", str(flow.get("name")))
+    sim.check("headcount kept", flow.get("headcount") == 25, str(flow.get("headcount")))
+    sim.check(
+        "prompt is translated",
+        any("\u0600" <= ch <= "\u06ff" for ch in reply),
+        reply,
+    )
+    sim.check("no booking created", sim.booking(sender) is None)
+
+
+@scenario(
+    "service_report_completes_job",
+    tags=("phase2", "core"),
+    description="A driver accepts, reports served quantities, the job completes and totals appear.",
+)
+def service_report_completes_job(sim: Sim) -> None:
+    sender = sim.sender("report")
+    book(sim, sender)
+    booking = sim.booking(sender)
+    assert booking is not None
+    pending = [offer for offer in sim.offers(sender) if offer.status == "PENDING"]
+    assert pending, "no pending offer"
+    offer = pending[0]
+    driver = sim.driver(offer.driver_id)
+    assert driver is not None
+    csrf = sim.driver_csrf(driver.phone)
+
+    accepted = sim.client.post(
+        f"/api/driver/jobs/{offer.id}/accept",
+        json={},
+        headers={"X-CSRF-Token": csrf},
+    )
+    sim.check_http("driver accepts", accepted, 200)
+
+    report = sim.client.post(
+        f"/api/driver/bookings/{booking.id}/report",
+        json={
+            "confirm": True,
+            "lines": [
+                {"label": "vanilla", "quantity": 85, "unit": "cups"},
+                {"label": "chocolate", "quantity": 20, "unit": "cones"},
+            ],
+            "notes": "Busy but smooth.",
+        },
+        headers={"X-CSRF-Token": csrf},
+    )
+    sim.check_http("report accepted", report, 200)
+    refreshed = sim.booking(sender)
+    assert refreshed is not None
+    sim.check("booking completed", refreshed.status == "COMPLETED", refreshed.status)
+
+    duplicate = sim.client.post(
+        f"/api/driver/bookings/{booking.id}/report",
+        json={"confirm": True, "lines": [{"quantity": 1, "unit": "cups"}]},
+        headers={"X-CSRF-Token": csrf},
+    )
+    sim.check_http("duplicate refused", duplicate, 400)
+
+    sim.admin_csrf()
+    consumption = sim.client.get("/api/admin/analytics/consumption")
+    sim.check_http("consumption", consumption, 200)
+    totals = {
+        row["unit"]: row["quantity"] for row in consumption.json().get("by_unit", [])
+    }
+    sim.check("cups total", totals.get("cups") == 85.0, str(totals))
+    sim.check("cones total", totals.get("cones") == 20.0, str(totals))
+
+
+@scenario(
     "transcript_thank_you_keeps_booking",
     tags=("transcript", "fast", "core"),
     description="'ohh thank you' must never become a location change.",
@@ -427,6 +510,33 @@ def transcript_thank_you_keeps_booking(sim: Sim) -> None:
         "draft address unchanged",
         (sim.workflow(sender).get("location") or {}).get("address_text") == address,
     )
+
+
+@scenario(
+    "location_stage_rejects_affirmation",
+    tags=("transcript", "fast", "core"),
+    description="A bare yes/no or number at the location step re-asks instead of becoming the address.",
+)
+def location_stage_rejects_affirmation(sim: Sim) -> None:
+    sender = sim.sender("locguard")
+    _start(sim, sender)
+    sim.send(sender, "My name is Asha")
+    reply = sim.send(sender, "yes")
+    flow = sim.workflow(sender)
+    sim.check("no address stored", not (flow.get("location") or {}).get("address_text"), str(flow))
+    sim.check(
+        "asks where again",
+        "where" in reply.lower() or "location" in reply.lower(),
+        reply,
+    )
+    sim.send(sender, "Villa 12, Al Falah, Abu Dhabi")
+    location = sim.workflow(sender).get("location") or {}
+    sim.check(
+        "real address stored",
+        "Villa 12" in (location.get("address_text") or ""),
+        str(location),
+    )
+    sim.check("no booking yet", sim.booking(sender) is None)
 
 
 @scenario(

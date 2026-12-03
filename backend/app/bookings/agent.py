@@ -29,6 +29,7 @@ from backend.app.bookings.i18n import (
 )
 from backend.app.bookings.location import assess_location, maps_link
 from backend.app.bookings.parsing import (
+    SUPPORTED_LANGUAGES,
     asks_booking_status,
     change_target,
     detect_language,
@@ -36,6 +37,7 @@ from backend.app.bookings.parsing import (
     is_no,
     is_social_acknowledgement,
     is_yes,
+    normalize_digits,
     parse_clock_label,
     parse_date_detail,
     parse_headcount,
@@ -71,22 +73,6 @@ STAGE_DONE = "done"
 STAGE_CANCEL_CONFIRM = "cancel_confirm"
 STAGE_RESCHEDULE_DATE = "reschedule_date"
 STAGE_RESCHEDULE_TIME = "reschedule_time"
-
-_LANGUAGE_WORDS = (
-    "language",
-    "speak",
-    "talk in",
-    "switch to",
-    "change language",
-    "لغة",
-    "اللغة",
-    "زبان",
-    "भाषा",
-    "ഭാഷ",
-    "மொழி",
-    "ভাষা",
-    "wika",
-)
 
 _PRICE_WORDS = (
     "price",
@@ -156,24 +142,50 @@ def _contains(text: str, words: tuple[str, ...]) -> bool:
     return any(word in lowered for word in words)
 
 
+_LANGUAGE_CHANGE_TRIGGER_RE = re.compile(
+    r"\b(?:change|switch|use|speak|talk|reply|respond|prefer|choose|select"
+    r"|language|write|translate)\b",
+    re.IGNORECASE,
+)
+
+
+def _language_change_target(text: str) -> str | None:
+    """Return the language the customer asked to switch to, if any.
+
+    Handles natural mid-chat requests such as "change to 2", "switch to
+    Arabic", "reply in Urdu" and a bare language name. A bare number is
+    deliberately *not* treated as a language change outside the language
+    picker, because "1" is a perfectly valid headcount.
+    """
+    lowered = " ".join((text or "").lower().split())
+    if not lowered:
+        return None
+    code = detect_language(lowered)
+    digit_code = None
+    match = re.search(r"\b([1-8])\b", normalize_digits(lowered))
+    if match:
+        digit_code = SUPPORTED_LANGUAGES[int(match.group(1)) - 1]
+    if code is None and digit_code is None:
+        return None
+    if _LANGUAGE_CHANGE_TRIGGER_RE.search(lowered):
+        return digit_code or code
+    # A single language word on its own is a clear choice, e.g. "Arabic".
+    if len(re.findall(r"[^\W\d_]+", lowered)) == 1:
+        return code
+    return None
+
+
 def _is_language_change_request(text: str) -> bool:
-    lowered = (text or "").lower()
-    if detect_language(text) and _contains(lowered, _LANGUAGE_WORDS):
+    if _language_change_target(text):
         return True
+    lowered = (text or "").lower()
     return any(
         phrase in lowered
         for phrase in (
             "change language",
+            "switch language",
             "another language",
             "different language",
-            "speak english",
-            "speak arabic",
-            "speak hindi",
-            "speak urdu",
-            "speak malayalam",
-            "speak tamil",
-            "speak bengali",
-            "speak tagalog",
         )
     )
 
@@ -256,11 +268,15 @@ class BookingAgent:
             return self._start_handoff(conversation, flow, text)
 
         # The customer can switch languages at any point without losing the draft.
-        if stage != STAGE_LANGUAGE and _is_language_change_request(text):
-            flow["stage"] = STAGE_LANGUAGE
-            flow["language"] = ""
-            self._save(conversation, flow)
-            return self._ask_language(conversation, flow)
+        if stage != STAGE_LANGUAGE:
+            target = _language_change_target(text)
+            if target:
+                return self._switch_language(conversation, flow, target)
+            if _is_language_change_request(text):
+                flow["stage"] = STAGE_LANGUAGE
+                flow["language"] = ""
+                self._save(conversation, flow)
+                return self._ask_language(conversation, flow)
 
         # Anything can be changed naturally at any point — during the draft or
         # long after a booking was confirmed. No commands required.
@@ -330,7 +346,7 @@ class BookingAgent:
         text: str,
         customer: Customer,
     ) -> AgentReply:
-        code = detect_language(text)
+        code = _language_change_target(text) or detect_language(text)
         if not code:
             # A greeting always gets the language picker, never a form.
             if not flow.get("language"):
@@ -343,6 +359,22 @@ class BookingAgent:
         label = LANGUAGE_NAMES.get(code, "English")
         set_text = str(MESSAGES[code]["language_set"]).replace("{language}", label)
         return AgentReply(set_text + "\n\n" + t(code, "ask_name"))
+
+    def _switch_language(
+        self,
+        conversation: Conversation,
+        flow: dict[str, Any],
+        code: str,
+    ) -> AgentReply:
+        """Change language mid-draft and repeat the current step in it."""
+        flow["language"] = code
+        self._save(conversation, flow)
+        label = LANGUAGE_NAMES.get(code, "English")
+        changed = str(MESSAGES[code]["language_changed"]).replace("{language}", label)
+        prompt = self._current_prompt(conversation, flow, code)
+        if prompt and flow.get("stage") == STAGE_REVIEW:
+            prompt += "\n\n" + t(code, "confirm_yes_hint")
+        return AgentReply(changed + ("\n\n" + prompt if prompt else ""))
 
     # -------------------------------------------------------------------- name
 
@@ -776,6 +808,12 @@ class BookingAgent:
     ) -> AgentReply:
         lang = normalize_language(str(flow.get("language") or "en"))
         text = self._clean_location_value(text)
+        # A bare "yes"/"no"/window number is never an address. Without this
+        # guard a rejected placeholder pin followed by "yes" was saved as the
+        # address literally ("we'll bring the van to: yes").
+        if location is None and not parse_location_input(text).maps_url:
+            if is_yes(text) or is_no(text) or re.fullmatch(r"\d{1,2}", text.strip()):
+                return AgentReply(t(lang, "ask_location_again"))
         address, lat, lng, maps_url = self._location_from_turn(text, location)
         if not address and lat is None:
             return AgentReply(t(lang, "ask_location_again"))

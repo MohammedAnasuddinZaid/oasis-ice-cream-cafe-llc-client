@@ -21,6 +21,12 @@ from backend.app.db.models.commerce import (
 from backend.app.db.models.conversation import Conversation, Message
 from backend.app.db.models.customer import FAQ, BuzzwordAlias, ConsentRecord, Customer, KnowledgeArticle
 from backend.app.db.models.knowledge import KnowledgeGap
+from backend.app.db.models.ops import (
+    DriverAvailabilityEvent,
+    ServiceReport,
+    ServiceReportCorrection,
+    ServiceReportLine,
+)
 from backend.app.db.models.platform import (
     AdminSession,
     AdminUser,
@@ -48,6 +54,7 @@ __all__ = [
     "DeliveryAddress",
     "DispatchOffer",
     "Driver",
+    "DriverAvailabilityEvent",
     "DriverSession",
     "FAQ",
     "KnowledgeArticle",
@@ -58,5 +65,8 @@ __all__ = [
     "OutboundMessage",
     "Product",
     "ProductVariant",
+    "ServiceReport",
+    "ServiceReportCorrection",
+    "ServiceReportLine",
     "WebhookEvent",
 ]
